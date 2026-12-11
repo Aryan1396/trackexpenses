@@ -1,0 +1,31 @@
+export function formatCurrency(amount: number, currency = '₹'): string {
+  return `${currency}${Math.round(amount).toLocaleString('en-IN')}`;
+}
+
+export function formatShortCurrency(amount: number, currency = '₹'): string {
+  if (amount <= 0) return `${currency}0`;
+  if (amount >= 100000) return `${currency}${(amount / 100000).toFixed(1).replace(/\.0$/, '')}L`;
+  if (amount >= 1000) return `${currency}${(amount / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${currency}${Math.round(amount)}`;
+}
+
+export function toDateKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getGreeting(): string {
+  const h = new Date().getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+export function sanitizeAmountInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, '');
+  const parts = cleaned.split('.');
+  if (parts.length <= 1) return cleaned;
+  return `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}`;
+}

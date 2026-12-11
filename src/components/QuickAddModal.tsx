@@ -1,0 +1,409 @@
+import React, { useEffect, useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { Category, EntryType, PaymentMode } from '../types';
+import { ThemePalette } from '../theme/colors';
+import { sanitizeAmountInput } from '../utils/format';
+
+interface QuickAddModalProps {
+  visible: boolean;
+  categories: Category[];
+  theme: ThemePalette;
+  currency: string;
+  onClose: () => void;
+  onOpenNewCategory: () => void;
+  onSave: (data: {
+    amount: number;
+    type: EntryType;
+    categoryId: number;
+    paymentMode: PaymentMode;
+    note: string;
+  }) => Promise<void>;
+}
+
+export function QuickAddModal({
+  visible,
+  categories,
+  theme,
+  currency,
+  onClose,
+  onOpenNewCategory,
+  onSave,
+}: QuickAddModalProps) {
+  const [entryType, setEntryType] = useState<EntryType>('expense');
+  const [amountText, setAmountText] = useState('');
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<number>(
+    categories[0]?.id ?? 1
+  );
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (visible) {
+      setError('');
+      setAmountText('');
+      setNote('');
+      if (!categories.some((c) => c.id === selectedCategoryId) && categories[0]) {
+        setSelectedCategoryId(categories[0].id);
+      }
+    }
+  }, [visible, categories, selectedCategoryId]);
+
+  const handleSave = async () => {
+    const amt = parseFloat(amountText) || 0;
+    if (amt <= 0) {
+      setError('Please enter an amount greater than 0.');
+      return;
+    }
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    const fallbackCat = categories.find((c) => c.id === selectedCategoryId) ?? categories[0];
+    await onSave({
+      amount: amt,
+      type: entryType,
+      categoryId: fallbackCat?.id ?? 1,
+      paymentMode,
+      note: note.trim() || fallbackCat?.name || 'Transaction',
+    });
+    setAmountText('');
+    setNote('');
+    onClose();
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.backdrop}
+      >
+        <View
+          style={[
+            styles.sheet,
+            { backgroundColor: theme.bgCard, borderColor: theme.border },
+          ]}
+        >
+          <View style={styles.header}>
+            <Text style={[styles.title, { color: theme.textPrimary }]}>
+              Quick Add Transaction
+            </Text>
+            <Pressable
+              onPress={onClose}
+              style={[styles.closeBtn, { backgroundColor: theme.bgSubtle }]}
+            >
+              <Text style={[styles.closeText, { color: theme.textSecondary }]}>✕</Text>
+            </Pressable>
+          </View>
+
+          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollBody}>
+            {/* Expense / Income Toggle */}
+            <View style={[styles.segmentWrap, { backgroundColor: theme.bgSubtle }]}>
+              {(['expense', 'income'] as EntryType[]).map((t) => {
+                const active = entryType === t;
+                return (
+                  <Pressable
+                    key={t}
+                    onPress={() => setEntryType(t)}
+                    style={[
+                      styles.segmentBtn,
+                      active && { backgroundColor: theme.mainComp },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        { color: active ? theme.mainCompText : theme.textSecondary },
+                      ]}
+                    >
+                      {t === 'expense' ? 'Expense' : 'Income'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Amount */}
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: theme.textSecondary }]}>
+                Amount ({currency})
+              </Text>
+              <TextInput
+                value={amountText}
+                onChangeText={(t) => {
+                  setError('');
+                  setAmountText(sanitizeAmountInput(t));
+                }}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.amountInput,
+                  {
+                    backgroundColor: theme.bgSubtle,
+                    borderColor: theme.border,
+                    color: theme.textPrimary,
+                  },
+                ]}
+              />
+            </View>
+
+            {/* Payment Mode */}
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: theme.textSecondary }]}>Payment Mode</Text>
+              <View style={styles.modeRow}>
+                {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
+                  const active = paymentMode === m;
+                  return (
+                    <Pressable
+                      key={m}
+                      onPress={() => setPaymentMode(m)}
+                      style={[
+                        styles.modeChip,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.modeText,
+                          { color: active ? theme.mainCompText : theme.textPrimary },
+                        ]}
+                      >
+                        {m}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* Categories */}
+            <View style={styles.field}>
+              <View style={styles.catHeader}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>Category</Text>
+                <Pressable
+                  onPress={() => {
+                    onClose();
+                    onOpenNewCategory();
+                  }}
+                >
+                  <Text style={[styles.newCatLink, { color: theme.mainComp }]}>
+                    + Create New
+                  </Text>
+                </Pressable>
+              </View>
+              <View style={styles.catGrid}>
+                {categories.map((cat) => {
+                  const active = cat.id === selectedCategoryId;
+                  return (
+                    <Pressable
+                      key={cat.id}
+                      onPress={() => setSelectedCategoryId(cat.id)}
+                      style={[
+                        styles.catChip,
+                        {
+                          backgroundColor: theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                          borderWidth: active ? 2 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={styles.catEmoji}>{cat.emoji}</Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.catName, { color: theme.textPrimary }]}
+                      >
+                        {cat.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* Note */}
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: theme.textSecondary }]}>Note</Text>
+              <TextInput
+                value={note}
+                onChangeText={setNote}
+                placeholder="e.g. Evening Coffee"
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.noteInput,
+                  {
+                    backgroundColor: theme.bgSubtle,
+                    borderColor: theme.border,
+                    color: theme.textPrimary,
+                  },
+                ]}
+              />
+            </View>
+
+            {error ? (
+              <Text style={[styles.errorText, { color: theme.expense }]}>{error}</Text>
+            ) : null}
+
+            <Pressable
+              onPress={handleSave}
+              style={[styles.submitBtn, { backgroundColor: theme.mainComp }]}
+            >
+              <Text style={[styles.submitText, { color: theme.mainCompText }]}>
+                Save Transaction
+              </Text>
+            </Pressable>
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    borderTopWidth: 1,
+    padding: 20,
+    maxHeight: '88%',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  title: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  closeBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  scrollBody: {
+    gap: 14,
+    paddingBottom: 10,
+  },
+  segmentWrap: {
+    flexDirection: 'row',
+    padding: 4,
+    borderRadius: 14,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  segmentText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  field: {
+    gap: 6,
+  },
+  label: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  amountInput: {
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 22,
+    fontWeight: '800',
+  },
+  modeRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  modeChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  modeText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  catHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  newCatLink: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  catGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  catChip: {
+    width: '23%',
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    borderRadius: 12,
+    alignItems: 'center',
+    gap: 4,
+  },
+  catEmoji: {
+    fontSize: 18,
+  },
+  catName: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  noteInput: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  submitBtn: {
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  errorText: {
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  submitText: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+});

@@ -1,0 +1,282 @@
+import * as SQLite from 'expo-sqlite';
+import { AppSettings, Category, EntryType, PaymentMode, Transaction } from '../types';
+
+let dbInstance: SQLite.SQLiteDatabase | null = null;
+
+async function getDb(): Promise<SQLite.SQLiteDatabase> {
+  if (!dbInstance) {
+    dbInstance = await SQLite.openDatabaseAsync('tacker_offline.db');
+  }
+  return dbInstance;
+}
+
+const DEFAULT_CATEGORIES: Array<{
+  name: string;
+  emoji: string;
+  color: string;
+  monthlyBudget: number;
+}> = [
+  { name: 'Food', emoji: '🍔', color: '#F97316', monthlyBudget: 9000 },
+  { name: 'Transport', emoji: '🚕', color: '#0EA5E9', monthlyBudget: 5000 },
+  { name: 'Shopping', emoji: '🛍️', color: '#F43F5E', monthlyBudget: 6000 },
+  { name: 'Bills', emoji: '⚡', color: '#F59E0B', monthlyBudget: 4000 },
+  { name: 'Health', emoji: '💊', color: '#10B981', monthlyBudget: 3000 },
+  { name: 'Groceries', emoji: '🛒', color: '#14B8A6', monthlyBudget: 4500 },
+  { name: 'Entertainment', emoji: '🎬', color: '#3B82F6', monthlyBudget: 2500 },
+  { name: 'Travel', emoji: '✈️', color: '#06B6D4', monthlyBudget: 5000 },
+  { name: 'Education', emoji: '📚', color: '#D97706', monthlyBudget: 3000 },
+  { name: 'Subscriptions', emoji: '📱', color: '#EC4899', monthlyBudget: 1500 },
+];
+
+function formatDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export async function initDatabase(): Promise<void> {
+  const db = await getDb();
+
+  await db.execAsync(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      emoji TEXT NOT NULL,
+      color TEXT NOT NULL,
+      monthly_budget INTEGER NOT NULL DEFAULT 2000,
+      is_custom INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      amount REAL NOT NULL,
+      type TEXT NOT NULL,
+      category_id INTEGER NOT NULL,
+      payment_mode TEXT NOT NULL DEFAULT 'UPI',
+      note TEXT NOT NULL DEFAULT '',
+      date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      theme_mode TEXT NOT NULL DEFAULT 'light',
+      user_name TEXT NOT NULL DEFAULT 'Aryan',
+      monthly_budget INTEGER NOT NULL DEFAULT 30000,
+      currency TEXT NOT NULL DEFAULT '₹',
+      gesture_enabled INTEGER NOT NULL DEFAULT 0,
+      gesture_type TEXT NOT NULL DEFAULT 'overlay'
+    );
+  `);
+
+  try {
+    await db.execAsync('ALTER TABLE settings ADD COLUMN gesture_enabled INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE settings ADD COLUMN gesture_type TEXT NOT NULL DEFAULT 'overlay';");
+  } catch {}
+
+  const existingSettings = await db.getFirstAsync<{ id: number }>(
+    'SELECT id FROM settings WHERE id = 1'
+  );
+  if (!existingSettings) {
+    await db.runAsync(
+      'INSERT INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type) VALUES (1, ?, ?, ?, ?, 0, ?)',
+      ['light', 'Aryan', 30000, '₹', 'overlay']
+    );
+  }
+
+  const catCount = await db.getFirstAsync<{ cnt: number }>(
+    'SELECT COUNT(*) as cnt FROM categories'
+  );
+  if (!catCount || catCount.cnt === 0) {
+    for (const c of DEFAULT_CATEGORIES) {
+      await db.runAsync(
+        'INSERT INTO categories (name, emoji, color, monthly_budget, is_custom) VALUES (?, ?, ?, ?, 0)',
+        [c.name, c.emoji, c.color, c.monthlyBudget]
+      );
+    }
+
+    // Seed sample transactions for current month so dashboard & charts look rich immediately
+    const now = new Date();
+    const todayStr = formatDate(now);
+    const yest = new Date(now);
+    yest.setDate(now.getDate() - 1);
+    const twoDaysAgo = new Date(now);
+    twoDaysAgo.setDate(now.getDate() - 2);
+    const fourDaysAgo = new Date(now);
+    fourDaysAgo.setDate(now.getDate() - 4);
+    const sixDaysAgo = new Date(now);
+    sixDaysAgo.setDate(now.getDate() - 6);
+
+    const samples: Array<[number, EntryType, number, PaymentMode, string, string]> = [
+      [65000, 'income', 1, 'UPI', 'Monthly Salary', formatDate(sixDaysAgo)],
+      [180, 'expense', 1, 'UPI', 'Morning Coffee', todayStr],
+      [120, 'expense', 2, 'Cash', 'Auto Rickshaw', todayStr],
+      [540, 'expense', 1, 'UPI', 'Lunch & Fruit', todayStr],
+      [1200, 'expense', 2, 'Card', 'Fuel Refill', formatDate(yest)],
+      [320, 'expense', 1, 'UPI', 'Lunch Bowl', formatDate(yest)],
+      [799, 'expense', 4, 'UPI', 'Wi-Fi Broadband', formatDate(twoDaysAgo)],
+      [1480, 'expense', 5, 'Card', 'Pharmacy', formatDate(fourDaysAgo)],
+      [2150, 'expense', 6, 'UPI', 'Weekly Groceries', formatDate(fourDaysAgo)],
+      [3200, 'expense', 3, 'Card', 'Sneakers', formatDate(sixDaysAgo)],
+      [2100, 'expense', 4, 'UPI', 'Electricity Bill', formatDate(sixDaysAgo)],
+    ];
+
+    for (const [amt, type, catId, mode, note, dt] of samples) {
+      await db.runAsync(
+        'INSERT INTO transactions (amount, type, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [amt, type, catId, mode, note, dt, new Date().toISOString()]
+      );
+    }
+  }
+}
+
+export async function getCategories(): Promise<Category[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: number;
+    name: string;
+    emoji: string;
+    color: string;
+    monthly_budget: number;
+    is_custom: number;
+  }>('SELECT * FROM categories ORDER BY id ASC');
+
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    emoji: r.emoji,
+    color: r.color,
+    monthlyBudget: r.monthly_budget,
+    isCustom: r.is_custom === 1,
+  }));
+}
+
+export async function addCategory(
+  name: string,
+  emoji: string,
+  color: string,
+  monthlyBudget: number
+): Promise<Category> {
+  const db = await getDb();
+  const res = await db.runAsync(
+    'INSERT INTO categories (name, emoji, color, monthly_budget, is_custom) VALUES (?, ?, ?, ?, 1)',
+    [name.trim(), emoji, color, monthlyBudget]
+  );
+  return {
+    id: res.lastInsertRowId,
+    name: name.trim(),
+    emoji,
+    color,
+    monthlyBudget,
+    isCustom: true,
+  };
+}
+
+export async function getTransactions(): Promise<Transaction[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: number;
+    amount: number;
+    type: EntryType;
+    category_id: number;
+    payment_mode: PaymentMode;
+    note: string;
+    date: string;
+    created_at: string;
+  }>('SELECT * FROM transactions ORDER BY date DESC, id DESC');
+
+  return rows.map((r) => ({
+    id: r.id,
+    amount: r.amount,
+    type: r.type,
+    categoryId: r.category_id,
+    paymentMode: r.payment_mode,
+    note: r.note,
+    date: r.date,
+    createdAt: r.created_at,
+  }));
+}
+
+export async function addTransaction(input: {
+  amount: number;
+  type: EntryType;
+  categoryId: number;
+  paymentMode: PaymentMode;
+  note: string;
+  date?: string;
+}): Promise<void> {
+  const db = await getDb();
+  const dateStr = input.date || formatDate(new Date());
+  await db.runAsync(
+    'INSERT INTO transactions (amount, type, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [
+      input.amount,
+      input.type,
+      input.categoryId,
+      input.paymentMode,
+      input.note.trim(),
+      dateStr,
+      new Date().toISOString(),
+    ]
+  );
+}
+
+export async function deleteTransaction(id: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM transactions WHERE id = ?', [id]);
+}
+
+export async function clearAllTransactions(): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM transactions');
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{
+    theme_mode: 'light' | 'dark';
+    user_name: string;
+    monthly_budget: number;
+    currency: string;
+    gesture_enabled?: number;
+    gesture_type?: 'overlay' | 'shake' | 'tile';
+  }>('SELECT * FROM settings WHERE id = 1');
+
+  if (!row) {
+    return {
+      themeMode: 'light',
+      userName: 'Aryan',
+      monthlyBudget: 30000,
+      currency: '₹',
+      gestureEnabled: false,
+      gestureType: 'overlay',
+    };
+  }
+  return {
+    themeMode: row.theme_mode,
+    userName: row.user_name,
+    monthlyBudget: row.monthly_budget,
+    currency: row.currency,
+    gestureEnabled: row.gesture_enabled === 1,
+    gestureType: row.gesture_type ?? 'overlay',
+  };
+}
+
+export async function updateSettings(partial: Partial<AppSettings>): Promise<void> {
+  const db = await getDb();
+  const current = await getSettings();
+  const next = { ...current, ...partial };
+  await db.runAsync(
+    'UPDATE settings SET theme_mode = ?, user_name = ?, monthly_budget = ?, currency = ?, gesture_enabled = ?, gesture_type = ? WHERE id = 1',
+    [
+      next.themeMode,
+      next.userName,
+      next.monthlyBudget,
+      next.currency,
+      next.gestureEnabled ? 1 : 0,
+      next.gestureType,
+    ]
+  );
+}
