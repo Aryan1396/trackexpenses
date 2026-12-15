@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Category, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
+import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatShortCurrency, toDateKey } from '../utils/format';
 
 interface CalendarScreenProps {
@@ -56,12 +57,18 @@ export function CalendarScreen({
     const gridCells: Array<number | null> = [];
     for (let i = 0; i < firstDay; i++) gridCells.push(null);
     for (let d = 1; d <= daysInMonth; d++) gridCells.push(d);
+    while (gridCells.length % 7 !== 0) gridCells.push(null);
+
+    const weeks: Array<Array<number | null>> = [];
+    for (let i = 0; i < gridCells.length; i += 7) {
+      weeks.push(gridCells.slice(i, i + 7));
+    }
 
     return {
       monthIncome: inc,
       monthExpense: exp,
       dailyTotals: totals,
-      cells: gridCells,
+      cells: weeks,
     };
   }, [transactions, monthPrefix, year, month]);
 
@@ -166,46 +173,52 @@ export function CalendarScreen({
         </View>
 
         <View style={styles.grid}>
-          {cells.map((day, idx) => {
-            if (day === null) {
-              return <View key={`empty-${idx}`} style={styles.cell} />;
-            }
-            const dateKey = `${monthPrefix}-${String(day).padStart(2, '0')}`;
-            const daySpent = dailyTotals.get(dateKey) ?? 0;
-            const isSel = dateKey === selectedDateKey;
+          {cells.map((week, wIdx) => (
+            <View key={`week-${wIdx}`} style={styles.weekCellsRow}>
+              {week.map((day, dIdx) => {
+                if (day === null) {
+                  return <View key={`empty-${wIdx}-${dIdx}`} style={styles.cell} />;
+                }
+                const dateKey = `${monthPrefix}-${String(day).padStart(2, '0')}`;
+                const daySpent = dailyTotals.get(dateKey) ?? 0;
+                const isSel = dateKey === selectedDateKey;
 
-            return (
-              <Pressable
-                key={dateKey}
-                onPress={() => setSelectedDateKey(dateKey)}
-                style={[
-                  styles.cell,
-                  isSel && { backgroundColor: theme.mainComp },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.cellDay,
-                    { color: isSel ? theme.mainCompText : theme.textPrimary },
-                  ]}
-                >
-                  {day}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.cellAmt,
-                    {
-                      color: isSel ? theme.mainCompText : theme.expense,
-                      opacity: isSel ? 0.85 : 1,
-                    },
-                  ]}
-                >
-                  {daySpent > 0 ? formatShortCurrency(daySpent, currency) : ''}
-                </Text>
-              </Pressable>
-            );
-          })}
+                return (
+                  <Pressable
+                    key={dateKey}
+                    onPress={() => setSelectedDateKey(dateKey)}
+                    style={[
+                      styles.cell,
+                      daySpent > 0 && !isSel && { backgroundColor: theme.bgSubtle },
+                      isSel && { backgroundColor: theme.mainComp },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.cellDay,
+                        { color: isSel ? theme.mainCompText : theme.textPrimary },
+                      ]}
+                    >
+                      {day}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      style={[
+                        styles.cellAmt,
+                        {
+                          color: isSel ? theme.mainCompText : theme.expense,
+                          opacity: isSel ? 0.9 : 1,
+                        },
+                      ]}
+                    >
+                      {daySpent > 0 ? formatShortCurrency(daySpent, currency) : ''}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
         </View>
       </View>
 
@@ -293,32 +306,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  monthTitle: { fontSize: 16, fontWeight: '800' },
+  monthTitle: { fontSize: 18, fontFamily: FONTS.extraBold },
   arrows: { flexDirection: 'row', gap: 6 },
   arrowBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  arrowText: { fontSize: 16, fontWeight: '700' },
+  arrowText: { fontSize: 16, fontFamily: FONTS.bold },
   summaryRow: { flexDirection: 'row', gap: 8 },
   summaryCard: {
     flex: 1,
-    borderRadius: 16,
+    borderRadius: 20,
     borderWidth: 1,
-    paddingVertical: 10,
+    paddingVertical: 12,
     alignItems: 'center',
     gap: 2,
   },
-  sumLabel: { fontSize: 11, fontWeight: '600' },
-  sumVal: { fontSize: 14, fontWeight: '800' },
+  sumLabel: { fontSize: 11, fontFamily: FONTS.semiBold },
+  sumVal: { fontSize: 14, fontFamily: FONTS.extraBold },
   calCard: {
-    borderRadius: 20,
+    borderRadius: 24,
     borderWidth: 1,
-    padding: 10,
+    padding: 12,
   },
   weekRow: {
     flexDirection: 'row',
@@ -328,26 +341,30 @@ const styles = StyleSheet.create({
     flex: 1,
     textAlign: 'center',
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: FONTS.bold,
   },
   grid: {
+    gap: 4,
+  },
+  weekCellsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    gap: 3,
   },
   cell: {
-    width: '14.285%',
+    flex: 1,
     paddingVertical: 6,
-    borderRadius: 10,
+    paddingHorizontal: 2,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
   },
-  cellDay: { fontSize: 12, fontWeight: '700' },
-  cellAmt: { fontSize: 9, fontWeight: '700', height: 11 },
+  cellDay: { fontSize: 12, fontFamily: FONTS.bold },
+  cellAmt: { fontSize: 9.5, fontFamily: FONTS.bold, lineHeight: 13, minHeight: 13 },
   dayCard: {
-    borderRadius: 20,
+    borderRadius: 24,
     borderWidth: 1,
-    padding: 14,
+    padding: 16,
     gap: 10,
   },
   dayHeader: {
@@ -355,12 +372,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  dayTitle: { fontSize: 14, fontWeight: '800' },
-  dayCount: { fontSize: 11, fontWeight: '500' },
+  dayTitle: { fontSize: 14, fontFamily: FONTS.extraBold },
+  dayCount: { fontSize: 11, fontFamily: FONTS.medium },
   dayRight: { alignItems: 'flex-end' },
-  dayTotalLabel: { fontSize: 11, fontWeight: '500' },
-  dayTotalVal: { fontSize: 14, fontWeight: '800' },
-  emptyText: { fontSize: 12, textAlign: 'center', paddingVertical: 14 },
+  dayTotalLabel: { fontSize: 11, fontFamily: FONTS.medium },
+  dayTotalVal: { fontSize: 14, fontFamily: FONTS.extraBold },
+  emptyText: { fontSize: 12, fontFamily: FONTS.medium, textAlign: 'center', paddingVertical: 14 },
   txnRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -369,14 +386,14 @@ const styles = StyleSheet.create({
   },
   txnLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   emojiBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   emoji: { fontSize: 16 },
-  txnTitle: { fontSize: 13, fontWeight: '700' },
-  txnMeta: { fontSize: 11, fontWeight: '500' },
-  txnAmount: { fontSize: 13, fontWeight: '800' },
+  txnTitle: { fontSize: 13, fontFamily: FONTS.bold },
+  txnMeta: { fontSize: 11, fontFamily: FONTS.medium },
+  txnAmount: { fontSize: 13, fontFamily: FONTS.extraBold },
 });

@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import { AppSettings, Category, EntryType, PaymentMode, Transaction } from '../types';
+import { AppSettings, Category, EntryType, GestureType, PaymentMode, PendingTransaction, Transaction } from '../types';
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
 
@@ -66,6 +66,19 @@ export async function initDatabase(): Promise<void> {
       currency TEXT NOT NULL DEFAULT '₹',
       gesture_enabled INTEGER NOT NULL DEFAULT 0,
       gesture_type TEXT NOT NULL DEFAULT 'overlay'
+    );
+    CREATE TABLE IF NOT EXISTS merchant_rules (
+      merchant_key TEXT PRIMARY KEY,
+      category_id INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pending_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      amount REAL NOT NULL,
+      payment_mode TEXT NOT NULL DEFAULT 'UPI',
+      note TEXT NOT NULL DEFAULT '',
+      merchant_hint TEXT NOT NULL DEFAULT '',
+      date TEXT NOT NULL,
+      created_at TEXT NOT NULL
     );
   `);
 
@@ -241,7 +254,7 @@ export async function getSettings(): Promise<AppSettings> {
     monthly_budget: number;
     currency: string;
     gesture_enabled?: number;
-    gesture_type?: 'overlay' | 'shake' | 'tile';
+    gesture_type?: GestureType;
   }>('SELECT * FROM settings WHERE id = 1');
 
   if (!row) {
@@ -269,7 +282,7 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
   const current = await getSettings();
   const next = { ...current, ...partial };
   await db.runAsync(
-    'UPDATE settings SET theme_mode = ?, user_name = ?, monthly_budget = ?, currency = ?, gesture_enabled = ?, gesture_type = ? WHERE id = 1',
+    'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type) VALUES (1, ?, ?, ?, ?, ?, ?)',
     [
       next.themeMode,
       next.userName,
@@ -279,4 +292,112 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
       next.gestureType,
     ]
   );
+}
+
+export async function getMerchantRules(): Promise<Map<string, number>> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ merchant_key: string; category_id: number }>(
+    'SELECT merchant_key, category_id FROM merchant_rules'
+  );
+  const map = new Map<string, number>();
+  for (const r of rows) {
+    map.set(r.merchant_key, r.category_id);
+  }
+  return map;
+}
+
+export async function saveMerchantRule(merchantKey: string, categoryId: number): Promise<void> {
+  const cleaned = merchantKey
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 3 || cleaned === 'auto logged' || cleaned === 'quick log') {
+    return;
+  }
+  const db = await getDb();
+  await db.runAsync(
+    'INSERT OR REPLACE INTO merchant_rules (merchant_key, category_id) VALUES (?, ?)',
+    [cleaned, categoryId]
+  );
+}
+
+export async function getPendingTransactions(): Promise<PendingTransaction[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: number;
+    amount: number;
+    payment_mode: PaymentMode;
+    note: string;
+    merchant_hint: string;
+    date: string;
+    created_at: string;
+  }>('SELECT * FROM pending_transactions ORDER BY id DESC');
+
+  return rows.map((r) => ({
+    id: r.id,
+    amount: r.amount,
+    paymentMode: r.payment_mode,
+    note: r.note,
+    merchantHint: r.merchant_hint,
+    date: r.date,
+    createdAt: r.created_at,
+  }));
+}
+
+export async function addPendingTransaction(input: {
+  amount: number;
+  paymentMode: PaymentMode;
+  note: string;
+  merchantHint?: string;
+  date?: string;
+}): Promise<void> {
+  const db = await getDb();
+  const dateStr = input.date || formatDate(new Date());
+  await db.runAsync(
+    'INSERT INTO pending_transactions (amount, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [
+      input.amount,
+      input.paymentMode,
+      input.note.trim(),
+      (input.merchantHint || '').trim(),
+      dateStr,
+      new Date().toISOString(),
+    ]
+  );
+}
+
+export async function approvePendingTransaction(
+  pendingId: number,
+  categoryId: number
+): Promise<void> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{
+    id: number;
+    amount: number;
+    payment_mode: PaymentMode;
+    note: string;
+    date: string;
+  }>('SELECT id, amount, payment_mode, note, date FROM pending_transactions WHERE id = ?', [
+    pendingId,
+  ]);
+  if (!row) return;
+
+  await addTransaction({
+    amount: row.amount,
+    type: 'expense',
+    categoryId,
+    paymentMode: row.payment_mode,
+    note: row.note || 'Auto-logged',
+    date: row.date,
+  });
+  if (row.note) {
+    await saveMerchantRule(row.note, categoryId);
+  }
+  await db.runAsync('DELETE FROM pending_transactions WHERE id = ?', [pendingId]);
+}
+
+export async function dismissPendingTransaction(pendingId: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM pending_transactions WHERE id = ?', [pendingId]);
 }

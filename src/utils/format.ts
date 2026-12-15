@@ -3,10 +3,12 @@ export function formatCurrency(amount: number, currency = '₹'): string {
 }
 
 export function formatShortCurrency(amount: number, currency = '₹'): string {
-  if (amount <= 0) return `${currency}0`;
-  if (amount >= 100000) return `${currency}${(amount / 100000).toFixed(1).replace(/\.0$/, '')}L`;
-  if (amount >= 1000) return `${currency}${(amount / 1000).toFixed(1).replace(/\.0$/, '')}k`;
-  return `${currency}${Math.round(amount)}`;
+  if (amount === 0) return `${currency}0`;
+  const sign = amount < 0 ? '-' : '';
+  const abs = Math.abs(amount);
+  if (abs >= 100000) return `${sign}${currency}${(abs / 100000).toFixed(1).replace(/\.0$/, '')}L`;
+  if (abs >= 1000) return `${sign}${currency}${(abs / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${sign}${currency}${Math.round(abs)}`;
 }
 
 export function toDateKey(d: Date): string {

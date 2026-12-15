@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Category, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
+import { FONTS } from '../theme/fonts';
 import { formatCurrency } from '../utils/format';
 import { CategoryDonutChart, DonutSlice } from '../components/CategoryDonutChart';
 
@@ -48,7 +49,7 @@ export function AnalyticsScreen({
       amount: c.spent,
     }));
 
-    return { categoryStats: stats, totalSpent: total, slices: donutSlices };
+    return { categoryStats: sorted, totalSpent: total, slices: donutSlices };
   }, [categories, transactions]);
 
   return (
@@ -85,10 +86,10 @@ export function AnalyticsScreen({
       {/* Category Cards */}
       <View style={styles.list}>
         {categoryStats.map((c) => {
-          const pct = Math.min(
-            100,
-            Math.round((c.spent / Math.max(c.monthlyBudget, 1)) * 100)
-          );
+          const pct =
+            totalSpent > 0
+              ? Math.min(100, Math.round((c.spent / totalSpent) * 100))
+              : 0;
           return (
             <View
               key={c.id}
@@ -99,7 +100,7 @@ export function AnalyticsScreen({
             >
               <View style={styles.catTop}>
                 <View style={styles.catLeft}>
-                  <View style={[styles.emojiBox, { backgroundColor: theme.bgSubtle }]}>
+                  <View style={[styles.emojiBox, { backgroundColor: `${c.color}22` }]}>
                     <Text style={styles.emoji}>{c.emoji}</Text>
                   </View>
                   <View>
@@ -117,7 +118,7 @@ export function AnalyticsScreen({
                     {formatCurrency(c.spent, currency)}
                   </Text>
                   <Text style={[styles.catBudget, { color: c.color }]}>
-                    {pct}% of {formatCurrency(c.monthlyBudget, currency)}
+                    {pct}% of total spending
                   </Text>
                 </View>
               </View>
@@ -145,23 +146,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  title: { fontSize: 15, fontWeight: '800' },
+  title: { fontSize: 17, fontFamily: FONTS.extraBold },
   newBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 14,
   },
-  newBtnText: { fontSize: 12, fontWeight: '800' },
+  newBtnText: { fontSize: 12, fontFamily: FONTS.extraBold },
   card: {
-    borderRadius: 20,
+    borderRadius: 24,
     borderWidth: 1,
     padding: 16,
   },
   list: { gap: 10 },
   catCard: {
-    borderRadius: 18,
+    borderRadius: 22,
     borderWidth: 1,
-    padding: 13,
+    padding: 14,
     gap: 10,
   },
   catTop: {
@@ -171,18 +172,18 @@ const styles = StyleSheet.create({
   },
   catLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   emojiBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   emoji: { fontSize: 18 },
-  catName: { fontSize: 13, fontWeight: '800' },
-  catTxns: { fontSize: 11, fontWeight: '500' },
+  catName: { fontSize: 13, fontFamily: FONTS.extraBold },
+  catTxns: { fontSize: 11, fontFamily: FONTS.medium },
   catRight: { alignItems: 'flex-end' },
-  catSpent: { fontSize: 13, fontWeight: '800' },
-  catBudget: { fontSize: 11, fontWeight: '700' },
+  catSpent: { fontSize: 13, fontFamily: FONTS.extraBold },
+  catBudget: { fontSize: 11, fontFamily: FONTS.bold },
   barTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
   barFill: { height: '100%', borderRadius: 3 },
 });

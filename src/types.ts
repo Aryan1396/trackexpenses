@@ -24,7 +24,17 @@ export interface Transaction {
   createdAt: string;
 }
 
-export type GestureType = 'overlay' | 'shake' | 'tile';
+export interface PendingTransaction {
+  id: number;
+  amount: number;
+  paymentMode: PaymentMode;
+  note: string;
+  merchantHint: string;
+  date: string;
+  createdAt: string;
+}
+
+export type GestureType = 'shake' | 'volume' | 'overlay' | 'double_tap' | 'all';
 
 export interface AppSettings {
   themeMode: ThemeMode;

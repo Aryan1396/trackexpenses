@@ -15,6 +15,7 @@ import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { Category, PaymentMode } from '../types';
 import { ThemePalette } from '../theme/colors';
+import { FONTS } from '../theme/fonts';
 import { formatCurrency, sanitizeAmountInput } from '../utils/format';
 
 interface ShortcutPopupModalProps {
@@ -115,7 +116,7 @@ export function ShortcutPopupModal({
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdropWrap}>
         <BlurView
-          intensity={55}
+          intensity={28}
           tint={theme.mode === 'dark' ? 'dark' : 'light'}
           experimentalBlurMethod="dimezisBlurView"
           style={StyleSheet.absoluteFill}
@@ -314,7 +315,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(0,0,0,0.35)',
+    backgroundColor: 'rgba(0,0,0,0.20)',
   },
   keyboardWrap: {
     flex: 1,
@@ -335,11 +336,11 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 16,
-    fontWeight: '800',
+    fontFamily: FONTS.extraBold,
   },
   subtitle: {
     fontSize: 12,
-    fontWeight: '600',
+    fontFamily: FONTS.semiBold,
     marginTop: 2,
   },
   closeBtn: {
@@ -372,13 +373,13 @@ const styles = StyleSheet.create({
   },
   amountInput: {
     fontSize: 34,
-    fontWeight: '800',
+    fontFamily: FONTS.extraBold,
     minWidth: 80,
     textAlign: 'center',
   },
   hint: {
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: FONTS.bold,
     textAlign: 'center',
   },
   modeGrid: {
@@ -395,7 +396,7 @@ const styles = StyleSheet.create({
   },
   modeText: {
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: FONTS.bold,
   },
   step2Top: {
     flexDirection: 'row',
@@ -451,7 +452,7 @@ const styles = StyleSheet.create({
   },
   catName: {
     fontSize: 12,
-    fontWeight: '800',
+    fontFamily: FONTS.extraBold,
   },
   catDotRow: {
     flexDirection: 'row',

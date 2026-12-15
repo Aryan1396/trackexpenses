@@ -4,6 +4,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -28,14 +29,12 @@ interface NewCategoryModalProps {
 export function NewCategoryModal({
   visible,
   theme,
-  currency,
   existingNames,
   onClose,
   onCreate,
 }: NewCategoryModalProps) {
   const [selectedEmoji, setSelectedEmoji] = useState('🐶');
   const [name, setName] = useState('');
-  const [budgetText, setBudgetText] = useState('2000');
   const [error, setError] = useState('');
 
   const handleSave = async () => {
@@ -50,12 +49,11 @@ export function NewCategoryModal({
     }
     await onCreate({
       name: trimmed,
-      emoji: selectedEmoji,
+      emoji: selectedEmoji.trim() || '📦',
       color: MULTI_COLORS[existingNames.length % MULTI_COLORS.length],
-      monthlyBudget: parseInt(budgetText, 10) || 2000,
+      monthlyBudget: 0,
     });
     setName('');
-    setBudgetText('2000');
     setError('');
     onClose();
   };
@@ -84,28 +82,57 @@ export function NewCategoryModal({
             </Pressable>
           </View>
 
-          <Text style={[styles.label, { color: theme.textSecondary }]}>Pick Emoji</Text>
-          <View style={styles.emojiGrid}>
-            {EMOJI_CHOICES.map((emoji) => {
-              const active = emoji === selectedEmoji;
-              return (
-                <Pressable
-                  key={emoji}
-                  onPress={() => setSelectedEmoji(emoji)}
-                  style={[
-                    styles.emojiCell,
-                    {
-                      backgroundColor: active ? theme.bgSubtle : 'transparent',
-                      borderColor: active ? theme.mainComp : theme.border,
-                      borderWidth: active ? 2 : 1,
-                    },
-                  ]}
-                >
-                  <Text style={styles.emojiText}>{emoji}</Text>
-                </Pressable>
-              );
-            })}
+          <View style={styles.emojiHeaderRow}>
+            <Text style={[styles.label, { color: theme.textSecondary }]}>
+              Pick or Type Any Emoji
+            </Text>
+            <TextInput
+              value={selectedEmoji}
+              onChangeText={(t) => {
+                if (t.length === 0) {
+                  setSelectedEmoji('');
+                  return;
+                }
+                const chars = Array.from(t);
+                setSelectedEmoji(chars[chars.length - 1] ?? '📦');
+              }}
+              placeholder="😀"
+              style={[
+                styles.customEmojiInput,
+                {
+                  backgroundColor: theme.bgSubtle,
+                  borderColor: theme.mainComp,
+                  color: theme.textPrimary,
+                },
+              ]}
+            />
           </View>
+          <ScrollView
+            style={styles.emojiScroll}
+            showsVerticalScrollIndicator={false}
+          >
+            <View style={styles.emojiGrid}>
+              {EMOJI_CHOICES.map((emoji) => {
+                const active = emoji === selectedEmoji;
+                return (
+                  <Pressable
+                    key={emoji}
+                    onPress={() => setSelectedEmoji(emoji)}
+                    style={[
+                      styles.emojiCell,
+                      {
+                        backgroundColor: active ? theme.bgSubtle : 'transparent',
+                        borderColor: active ? theme.mainComp : theme.border,
+                        borderWidth: active ? 2 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={styles.emojiText}>{emoji}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
 
           <View style={styles.field}>
             <Text style={[styles.label, { color: theme.textSecondary }]}>Category Name</Text>
@@ -117,25 +144,6 @@ export function NewCategoryModal({
               }}
               placeholder="e.g. Pets, Gym, Gifts"
               placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                {
-                  backgroundColor: theme.bgSubtle,
-                  borderColor: theme.border,
-                  color: theme.textPrimary,
-                },
-              ]}
-            />
-          </View>
-
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Monthly Budget ({currency})
-            </Text>
-            <TextInput
-              value={budgetText}
-              onChangeText={setBudgetText}
-              keyboardType="numeric"
               style={[
                 styles.input,
                 {
@@ -201,6 +209,23 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  emojiHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  customEmojiInput: {
+    width: 48,
+    height: 40,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    textAlign: 'center',
+    fontSize: 20,
+    padding: 0,
+  },
+  emojiScroll: {
+    maxHeight: 156,
   },
   emojiGrid: {
     flexDirection: 'row',

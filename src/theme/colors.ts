@@ -20,18 +20,18 @@ export interface ThemePalette {
 
 export const LIGHT_THEME: ThemePalette = {
   mode: 'light',
-  bgCanvas: '#E8EAED',
+  bgCanvas: '#EFECE6',
   bgCard: '#FFFFFF',
-  bgSubtle: '#F1F3F5',
-  border: '#D8DCE2',
-  textPrimary: '#111827',
-  textSecondary: '#4B5563',
+  bgSubtle: '#F5F3EF',
+  border: '#E2DDD4',
+  textPrimary: '#181411',
+  textSecondary: '#635B53',
   mainComp: '#5C3A21',
   mainCompText: '#FFFFFF',
   heroSub: 'rgba(255, 255, 255, 0.90)',
   heroChip: 'rgba(255, 255, 255, 0.18)',
   heroDivider: 'rgba(255, 255, 255, 0.22)',
-  navBg: 'rgba(255, 255, 255, 0.96)',
+  navBg: 'rgba(255, 255, 255, 0.72)',
   expense: '#DC2626',
   income: '#059669',
 };
@@ -44,12 +44,12 @@ export const DARK_THEME: ThemePalette = {
   border: '#383834',
   textPrimary: '#F5F5DC',
   textSecondary: '#C8C4B4',
-  mainComp: '#F5F5DC',
-  mainCompText: '#0D0D0C',
+  mainComp: '#FAF0CA',
+  mainCompText: '#141210',
   heroSub: 'rgba(13, 13, 12, 0.78)',
   heroChip: 'rgba(13, 13, 12, 0.10)',
   heroDivider: 'rgba(13, 13, 12, 0.18)',
-  navBg: 'rgba(26, 26, 24, 0.96)',
+  navBg: 'rgba(26, 26, 24, 0.58)',
   expense: '#FCA5A5',
   income: '#6EE7B7',
 };
@@ -68,7 +68,10 @@ export const MULTI_COLORS = [
 ];
 
 export const EMOJI_CHOICES = [
-  '🐶', '🎮', '☕', '🎁', '🏋️', '🎵',
-  '🚗', '🏠', '💡', '🍕', '✈️', '📚',
-  '🛒', '💊', '🎬', '📱', '🍔', '🚕',
+  '🍔', '🍕', '☕', '🍰', '🥗', '🍺', '🚕', '🚗',
+  '🚌', '🚆', '✈️', '⛽', '🛍️', '👕', '👟', '💄',
+  '⚡', '💡', '💧', '📶', '🏠', '🔧', '💊', '🏥',
+  '🏋️', '🧘', '🛒', '🥦', '🎬', '🎮', '🎵', '🎧',
+  '📚', '🎓', '💼', '💻', '📱', '📷', '🐶', '🐱',
+  '🌱', '🎁', '💐', '🎉', '💳', '💰', '🧾', '📦',
 ];

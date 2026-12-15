@@ -1,14 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { AppSettings } from '../types';
+import {
+  Alert,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { AppSettings, GestureType } from '../types';
 import { ThemePalette } from '../theme/colors';
+import { FONTS } from '../theme/fonts';
 import { formatCurrency } from '../utils/format';
 
 interface SettingsScreenProps {
   theme: ThemePalette;
   settings: AppSettings;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
-  onOpenShortcutPopup: () => void;
+  onOpenShortcutPopup?: () => void;
   onClearTransactions: () => Promise<void>;
 }
 
@@ -16,11 +24,15 @@ export function SettingsScreen({
   theme,
   settings,
   onUpdateSettings,
-  onOpenShortcutPopup,
   onClearTransactions,
 }: SettingsScreenProps) {
   const [nameInput, setNameInput] = useState(settings.userName);
   const [budgetInput, setBudgetInput] = useState(String(settings.monthlyBudget));
+
+  const parsedBudget = parseInt(budgetInput, 10) || 0;
+  const hasProfileChanges =
+    nameInput.trim() !== settings.userName ||
+    parsedBudget !== settings.monthlyBudget;
 
   useEffect(() => {
     setNameInput(settings.userName);
@@ -54,29 +66,51 @@ export function SettingsScreen({
 
   return (
     <View style={styles.container}>
-      {/* Android Shortcut Card */}
-      <Pressable
-        onPress={onOpenShortcutPopup}
+      {/* Quick Gesture Switcher */}
+      <View
         style={[
-          styles.card,
+          styles.formCard,
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        <View style={styles.rowLeft}>
-          <View style={[styles.iconBox, { backgroundColor: theme.bgSubtle }]}>
-            <Text style={styles.emoji}>⚡</Text>
-          </View>
-          <View style={styles.rowText}>
-            <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>
-              Android Quick-Log Shortcut
-            </Text>
-            <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
-              Test 2-step instant-save popup (Amount + Mode → Tap Category)
-            </Text>
-          </View>
+        <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+          Active Quick Gesture
+        </Text>
+        <View style={styles.gestureGrid}>
+          {(
+            [
+              { id: 'all', label: '✨ All Global' },
+              { id: 'shake', label: '📳 Double Shake' },
+              { id: 'volume', label: '🔉 Vol-Down x2' },
+              { id: 'overlay', label: '🫧 Floating ₹' },
+            ] as Array<{ id: GestureType; label: string }>
+          ).map((g) => {
+            const active = settings.gestureType === g.id;
+            return (
+              <Pressable
+                key={g.id}
+                onPress={() => onUpdateSettings({ gestureType: g.id })}
+                style={[
+                  styles.gestureChip,
+                  {
+                    backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                    borderColor: active ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.gestureChipText,
+                    { color: active ? theme.mainCompText : theme.textPrimary },
+                  ]}
+                >
+                  {g.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
-        <Text style={[styles.actionLink, { color: theme.mainComp }]}>Open ›</Text>
-      </Pressable>
+      </View>
 
       {/* Profile & Budget Settings */}
       <View
@@ -124,14 +158,16 @@ export function SettingsScreen({
           />
         </View>
 
-        <Pressable
-          onPress={handleSaveProfile}
-          style={[styles.saveBtn, { backgroundColor: theme.mainComp }]}
-        >
-          <Text style={[styles.saveText, { color: theme.mainCompText }]}>
-            Save Preferences
-          </Text>
-        </Pressable>
+        {hasProfileChanges && (
+          <Pressable
+            onPress={handleSaveProfile}
+            style={[styles.saveBtn, { backgroundColor: theme.mainComp }]}
+          >
+            <Text style={[styles.saveText, { color: theme.mainCompText }]}>
+              Save Preferences
+            </Text>
+          </Pressable>
+        )}
       </View>
 
       {/* Offline Storage Info */}
@@ -174,58 +210,75 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: 18,
+    borderRadius: 22,
     borderWidth: 1,
-    padding: 14,
+    padding: 15,
   },
   rowLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
   iconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   emoji: { fontSize: 16 },
   rowText: { flex: 1 },
-  rowTitle: { fontSize: 13, fontWeight: '800' },
-  rowSub: { fontSize: 11, fontWeight: '500', marginTop: 2 },
-  actionLink: { fontSize: 12, fontWeight: '800', marginLeft: 8 },
+  rowTitle: { fontSize: 13, fontFamily: FONTS.extraBold },
+  rowSub: { fontSize: 11, fontFamily: FONTS.medium, marginTop: 2 },
+  actionLink: { fontSize: 12, fontFamily: FONTS.extraBold, marginLeft: 8 },
   formCard: {
-    borderRadius: 20,
+    borderRadius: 24,
     borderWidth: 1,
     padding: 16,
     gap: 12,
   },
-  sectionTitle: { fontSize: 14, fontWeight: '800' },
+  sectionTitle: { fontSize: 14, fontFamily: FONTS.extraBold },
   field: { gap: 5 },
-  label: { fontSize: 11, fontWeight: '700' },
+  label: { fontSize: 11, fontFamily: FONTS.bold },
   input: {
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 10,
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: FONTS.semiBold,
   },
   saveBtn: {
-    borderRadius: 12,
-    paddingVertical: 12,
+    borderRadius: 14,
+    paddingVertical: 13,
     alignItems: 'center',
   },
-  saveText: { fontSize: 13, fontWeight: '800' },
+  saveText: { fontSize: 13, fontFamily: FONTS.extraBold },
   infoRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  badge: { fontSize: 11, fontWeight: '800' },
+  badge: { fontSize: 11, fontFamily: FONTS.extraBold },
   dangerBtn: {
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
-    paddingVertical: 11,
+    paddingVertical: 12,
     alignItems: 'center',
     marginTop: 4,
   },
-  dangerText: { fontSize: 12, fontWeight: '800' },
+  dangerText: { fontSize: 12, fontFamily: FONTS.extraBold },
+  gestureGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  gestureChip: {
+    width: '48%',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  gestureChipText: {
+    fontSize: 12,
+    fontFamily: FONTS.bold,
+  },
 });

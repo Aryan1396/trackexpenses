@@ -17,6 +17,7 @@ import { sanitizeAmountInput } from '../utils/format';
 
 interface QuickAddModalProps {
   visible: boolean;
+  initialType?: EntryType;
   categories: Category[];
   theme: ThemePalette;
   currency: string;
@@ -33,6 +34,7 @@ interface QuickAddModalProps {
 
 export function QuickAddModal({
   visible,
+  initialType = 'expense',
   categories,
   theme,
   currency,
@@ -51,6 +53,7 @@ export function QuickAddModal({
 
   useEffect(() => {
     if (visible) {
+      setEntryType(initialType);
       setError('');
       setAmountText('');
       setNote('');
@@ -58,7 +61,7 @@ export function QuickAddModal({
         setSelectedCategoryId(categories[0].id);
       }
     }
-  }, [visible, categories, selectedCategoryId]);
+  }, [visible, initialType, categories, selectedCategoryId]);
 
   const handleSave = async () => {
     const amt = parseFloat(amountText) || 0;

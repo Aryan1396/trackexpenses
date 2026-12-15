@@ -3,11 +3,9 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   Linking,
-  NativeScrollEvent,
-  NativeSyntheticEvent,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -18,20 +16,40 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  PlusJakartaSans_500Medium,
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+  PlusJakartaSans_800ExtraBold,
+  useFonts,
+} from '@expo-google-fonts/plus-jakarta-sans';
+import { PlayfairDisplay_800ExtraBold } from '@expo-google-fonts/playfair-display';
+import {
   addCategory,
+  addPendingTransaction,
   addTransaction,
+  approvePendingTransaction,
   clearAllTransactions,
   deleteTransaction,
+  dismissPendingTransaction,
   getCategories,
+  getMerchantRules,
+  getPendingTransactions,
   getSettings,
   getTransactions,
   initDatabase,
+  saveMerchantRule,
   updateSettings,
 } from './src/db/database';
+import { resolveAutoCategoryMatch } from './src/utils/categoryMatcher';
 import { DARK_THEME, LIGHT_THEME } from './src/theme/colors';
-import { AppSettings, Category, GestureType, ScreenTab, Transaction } from './src/types';
-import { getGreeting } from './src/utils/format';
+import { FONTS } from './src/theme/fonts';
+import { AppSettings, Category, EntryType, PendingTransaction, ScreenTab, Transaction } from './src/types';
 import { useDoubleShake } from './src/hooks/useDoubleShake';
+import {
+  consumePendingQuickTransactions,
+  startNativeGestureService,
+  syncOverlayConfig,
+} from './src/native/tackerGesture';
 import { GestureGateScreen } from './src/screens/GestureGateScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { CalendarScreen } from './src/screens/CalendarScreen';
@@ -43,7 +61,16 @@ import { ShortcutPopupModal } from './src/components/ShortcutPopupModal';
 
 function TackerAppContent() {
   const insets = useSafeAreaInsets();
+  const [fontsLoaded] = useFonts({
+    PlusJakartaSans_500Medium,
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+    PlusJakartaSans_800ExtraBold,
+    PlayfairDisplay_800ExtraBold,
+  });
+
   const [ready, setReady] = useState(false);
+  const dbReadyRef = useRef(false);
   const [activeTab, setActiveTab] = useState<ScreenTab>('home');
   const [isScrolled, setIsScrolled] = useState(false);
 
@@ -53,28 +80,41 @@ function TackerAppContent() {
     monthlyBudget: 30000,
     currency: '₹',
     gestureEnabled: false,
-    gestureType: 'overlay',
+    gestureType: 'all',
   });
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
 
   const [addVisible, setAddVisible] = useState(false);
+  const [addInitialType, setAddInitialType] = useState<EntryType>('expense');
   const [newCatVisible, setNewCatVisible] = useState(false);
   const [shortcutVisible, setShortcutVisible] = useState(false);
 
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const scrollViewRef = useRef<any>(null);
   const tabFade = useRef(new Animated.Value(1)).current;
   const tabSlide = useRef(new Animated.Value(0)).current;
   const fabScale = useRef(new Animated.Value(1)).current;
 
   const theme = settings.themeMode === 'dark' ? DARK_THEME : LIGHT_THEME;
 
+  const shakeEnabled =
+    ready &&
+    settings.gestureEnabled &&
+    (settings.gestureType === 'shake' || settings.gestureType === 'all') &&
+    !shortcutVisible &&
+    !addVisible &&
+    !newCatVisible;
+
+  const doubleTapEnabled =
+    settings.gestureType === 'double_tap' || settings.gestureType === 'all';
+
+  const floatingBubbleEnabled =
+    settings.gestureType === 'overlay' || settings.gestureType === 'all';
+
   useDoubleShake({
-    enabled:
-      ready &&
-      settings.gestureEnabled &&
-      !shortcutVisible &&
-      !addVisible &&
-      !newCatVisible,
+    enabled: shakeEnabled,
     onDoubleShake: () => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       setShortcutVisible(true);
@@ -82,25 +122,86 @@ function TackerAppContent() {
   });
 
   const refreshData = useCallback(async () => {
-    const [cats, txns, cfg] = await Promise.all([
+    const pending = await consumePendingQuickTransactions();
+    if (pending.length > 0) {
+      const [catsForMatch, learnedRules] = await Promise.all([
+        getCategories(),
+        getMerchantRules(),
+      ]);
+      for (const item of pending) {
+        if (item.amount > 0) {
+          if (item.categoryId && item.categoryId > 0) {
+            await addTransaction({
+              amount: item.amount,
+              type: 'expense',
+              categoryId: item.categoryId,
+              paymentMode: item.paymentMode || 'UPI',
+              note: item.note || 'Quick Log',
+              date: item.date,
+            });
+            if (item.note) {
+              await saveMerchantRule(item.note, item.categoryId);
+            }
+          } else {
+            const match = resolveAutoCategoryMatch(
+              item.merchantHint ?? '',
+              item.note ?? '',
+              catsForMatch,
+              learnedRules
+            );
+            if (match.matched && match.categoryId) {
+              await addTransaction({
+                amount: item.amount,
+                type: 'expense',
+                categoryId: match.categoryId,
+                paymentMode: item.paymentMode || 'UPI',
+                note: item.note || 'Auto-logged',
+                date: item.date,
+              });
+              if (item.note) {
+                await saveMerchantRule(item.note, match.categoryId);
+              }
+            } else {
+              await addPendingTransaction({
+                amount: item.amount,
+                paymentMode: item.paymentMode || 'UPI',
+                note: item.note || 'Unknown Merchant',
+                merchantHint: item.merchantHint ?? '',
+                date: item.date,
+              });
+            }
+          }
+        }
+      }
+    }
+    const [cats, txns, pendings, cfg] = await Promise.all([
       getCategories(),
       getTransactions(),
+      getPendingTransactions(),
       getSettings(),
     ]);
     setCategories(cats);
     setTransactions(txns);
+    setPendingTransactions(pendings);
     setSettings(cfg);
+    syncOverlayConfig(cfg.themeMode === 'dark', cats);
   }, []);
 
   useEffect(() => {
     (async () => {
-      await initDatabase();
-      await refreshData();
-      setReady(true);
+      try {
+        await initDatabase();
+        dbReadyRef.current = true;
+        await refreshData();
 
-      const initialUrl = await Linking.getInitialURL();
-      if (initialUrl && initialUrl.includes('quick-log')) {
-        setShortcutVisible(true);
+        const initialUrl = await Linking.getInitialURL();
+        if (initialUrl && initialUrl.includes('quick-log')) {
+          setShortcutVisible(true);
+        }
+      } catch {
+        // Ensure app never stays stuck on loading spinner
+      } finally {
+        setReady(true);
       }
     })();
 
@@ -109,19 +210,31 @@ function TackerAppContent() {
         setShortcutVisible(true);
       }
     });
-    return () => sub.remove();
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && dbReadyRef.current) {
+        scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+        scrollY.setValue(0);
+        setIsScrolled(false);
+        refreshData();
+      }
+    });
+    return () => {
+      sub.remove();
+      appSub.remove();
+    };
   }, [refreshData]);
 
-  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const y = e.nativeEvent.contentOffset.y;
-    if (y > 8 && !isScrolled) setIsScrolled(true);
-    else if (y <= 8 && isScrolled) setIsScrolled(false);
-  };
+  useEffect(() => {
+    if (ready && settings.gestureEnabled) {
+      startNativeGestureService(settings.gestureType);
+    }
+  }, [ready, settings.gestureEnabled, settings.gestureType]);
 
   const toggleTheme = async () => {
     const nextMode = settings.themeMode === 'light' ? 'dark' : 'light';
     setSettings((prev) => ({ ...prev, themeMode: nextMode }));
     await updateSettings({ themeMode: nextMode });
+    syncOverlayConfig(nextMode === 'dark', categories);
   };
 
   const handleUpdateSettings = async (partial: Partial<AppSettings>) => {
@@ -130,20 +243,23 @@ function TackerAppContent() {
   };
 
   const switchTab = (tab: ScreenTab) => {
-    if (tab === activeTab) return;
+    scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+    scrollY.setValue(0);
     setIsScrolled(false);
+    if (tab === activeTab) return;
     setActiveTab(tab);
     tabFade.setValue(0.35);
-    tabSlide.setValue(8);
+    tabSlide.setValue(10);
     Animated.parallel([
       Animated.timing(tabFade, {
         toValue: 1,
-        duration: 200,
+        duration: 220,
         useNativeDriver: true,
       }),
-      Animated.timing(tabSlide, {
+      Animated.spring(tabSlide, {
         toValue: 0,
-        duration: 200,
+        friction: 8,
+        tension: 75,
         useNativeDriver: true,
       }),
     ]).start();
@@ -167,21 +283,7 @@ function TackerAppContent() {
     );
   };
 
-  const headerMeta: Record<ScreenTab, { sub: string; title: string }> = {
-    home: {
-      sub: new Date().toLocaleDateString('en-US', {
-        weekday: 'long',
-        month: 'short',
-        day: 'numeric',
-      }),
-      title: `${getGreeting()}, ${settings.userName}`,
-    },
-    calendar: { sub: 'Daily Log', title: 'Expense Calendar' },
-    analytics: { sub: 'Visual Insights', title: 'Category' },
-    settings: { sub: 'Offline Preferences', title: 'Tacker Settings' },
-  };
-
-  if (!ready) {
+  if (!ready || !fontsLoaded) {
     return (
       <View style={[styles.loader, { backgroundColor: theme.bgCanvas }]}>
         <ActivityIndicator size="large" color={theme.mainComp} />
@@ -195,10 +297,14 @@ function TackerAppContent() {
         <StatusBar style={settings.themeMode === 'dark' ? 'light' : 'dark'} />
         <GestureGateScreen
           theme={theme}
-          onComplete={async (gestureType: GestureType) => {
+          initialName={settings.userName}
+          initialBudget={settings.monthlyBudget}
+          onComplete={async (data) => {
             await handleUpdateSettings({
+              userName: data.userName,
+              monthlyBudget: data.monthlyBudget,
               gestureEnabled: true,
-              gestureType,
+              gestureType: data.gestureType,
             });
           }}
         />
@@ -206,22 +312,128 @@ function TackerAppContent() {
     );
   }
 
-  const initials = settings.userName
-    .split(' ')
-    .map((p) => p[0]?.toUpperCase() ?? '')
-    .join('')
-    .slice(0, 2) || 'TK';
+  const headerHeight = insets.top + 56;
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bgCanvas }]}>
       <StatusBar style={settings.themeMode === 'dark' ? 'light' : 'dark'} />
 
-      {/* Consistent Top Header with Blur Effect on Scroll */}
+      {/* Scrollable Content (scrolls UNDERNEATH the floating blur navbar!) */}
+      <Animated.ScrollView
+        ref={scrollViewRef}
+        onScroll={Animated.event(
+          [{ nativeEvent: { contentOffset: { y: scrollY } } }],
+          {
+            useNativeDriver: false,
+            listener: (e: { nativeEvent: { contentOffset: { y: number } } }) => {
+              const y = e.nativeEvent.contentOffset.y;
+              if (y > 8 && !isScrolled) setIsScrolled(true);
+              else if (y <= 8 && isScrolled) setIsScrolled(false);
+            },
+          }
+        )}
+        scrollEventThrottle={16}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingTop: headerHeight + 4,
+            paddingBottom: 104 + insets.bottom,
+          },
+        ]}
+      >
+        <Animated.View
+          style={{
+            opacity: tabFade,
+            transform: [{ translateY: tabSlide }],
+          }}
+        >
+          {activeTab === 'home' && (
+            <HomeScreen
+              theme={theme}
+              userName={settings.userName}
+              currency={settings.currency}
+              monthlyBudget={settings.monthlyBudget}
+              categories={categories}
+              transactions={transactions}
+              pendingTransactions={pendingTransactions}
+              scrollY={scrollY}
+              onOpenAnalytics={() => switchTab('analytics')}
+              onDeleteTransaction={confirmDeleteTransaction}
+              onApprovePending={async (pendingId, categoryId) => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                await approvePendingTransaction(pendingId, categoryId);
+                await refreshData();
+              }}
+              onDismissPending={async (pendingId) => {
+                await dismissPendingTransaction(pendingId);
+                await refreshData();
+              }}
+              onAddIncome={() => {
+                setAddInitialType('income');
+                setAddVisible(true);
+              }}
+              onDoubleTapHero={
+                doubleTapEnabled
+                  ? () => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+                        () => {}
+                      );
+                      setShortcutVisible(true);
+                    }
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'calendar' && (
+            <View style={styles.paddedScreen}>
+              <CalendarScreen
+                theme={theme}
+                currency={settings.currency}
+                categories={categories}
+                transactions={transactions}
+                onDeleteTransaction={confirmDeleteTransaction}
+              />
+            </View>
+          )}
+
+          {activeTab === 'analytics' && (
+            <View style={styles.paddedScreen}>
+              <AnalyticsScreen
+                theme={theme}
+                currency={settings.currency}
+                categories={categories}
+                transactions={transactions}
+                onOpenNewCategory={() => setNewCatVisible(true)}
+              />
+            </View>
+          )}
+
+          {activeTab === 'settings' && (
+            <View style={styles.paddedScreen}>
+              <SettingsScreen
+                theme={theme}
+                settings={settings}
+                onUpdateSettings={handleUpdateSettings}
+                onOpenShortcutPopup={() => setShortcutVisible(true)}
+                onClearTransactions={async () => {
+                  await clearAllTransactions();
+                  await refreshData();
+                }}
+              />
+            </View>
+          )}
+        </Animated.View>
+      </Animated.ScrollView>
+
+      {/* Branded Floating Translucent Blur Top Navbar */}
       <View
         style={[
-          styles.headerOuter,
+          styles.headerOverlay,
           {
-            paddingTop: insets.top + 8,
+            height: headerHeight,
+            paddingTop: insets.top + 6,
             borderBottomColor: isScrolled ? theme.border : 'transparent',
             borderBottomWidth: isScrolled ? 1 : 0,
           },
@@ -229,7 +441,7 @@ function TackerAppContent() {
       >
         {isScrolled && (
           <BlurView
-            intensity={75}
+            intensity={38}
             tint={settings.themeMode === 'dark' ? 'dark' : 'light'}
             experimentalBlurMethod="dimezisBlurView"
             style={[
@@ -237,31 +449,36 @@ function TackerAppContent() {
               {
                 backgroundColor:
                   settings.themeMode === 'dark'
-                    ? 'rgba(5, 5, 5, 0.72)'
-                    : 'rgba(232, 234, 237, 0.72)',
+                    ? 'rgba(5, 5, 5, 0.42)'
+                    : 'rgba(239, 236, 230, 0.45)',
               },
             ]}
           />
         )}
         <View style={styles.headerInner}>
-          <View style={styles.headerLeft}>
-            <View style={[styles.avatar, { backgroundColor: theme.mainComp }]}>
-              <Text style={[styles.avatarText, { color: theme.mainCompText }]}>
-                {initials}
+          <View style={styles.brandGroup}>
+            <View style={[styles.brandBadge, { backgroundColor: theme.mainComp }]}>
+              <Text style={[styles.brandBadgeText, { color: theme.mainCompText }]}>
+                {settings.currency}
               </Text>
             </View>
             <View>
-              <Text style={[styles.headerSub, { color: theme.textSecondary }]}>
-                {headerMeta[activeTab].sub}
+              <Text style={[styles.brandName, { color: theme.textPrimary }]}>
+                Tracker
               </Text>
-              <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>
-                {headerMeta[activeTab].title}
-              </Text>
+              {activeTab !== 'home' && (
+                <Text style={[styles.brandSub, { color: theme.textSecondary }]}>
+                  {activeTab === 'calendar'
+                    ? 'Calendar'
+                    : activeTab === 'analytics'
+                    ? 'Category'
+                    : 'Settings'}
+                </Text>
+              )}
             </View>
           </View>
 
           <View style={styles.headerActions}>
-            {/* Single Theme Toggle Button */}
             <Pressable
               onPress={toggleTheme}
               style={[
@@ -271,105 +488,68 @@ function TackerAppContent() {
             >
               <Ionicons
                 name={settings.themeMode === 'dark' ? 'sunny' : 'moon'}
-                size={16}
+                size={15}
                 color={theme.mainComp}
               />
             </Pressable>
 
             <Pressable
               onPress={() => setShortcutVisible(true)}
-              style={[
-                styles.iconBtn,
-                { backgroundColor: theme.bgCard, borderColor: theme.border },
-              ]}
+              style={[styles.quickPill, { backgroundColor: theme.mainComp }]}
             >
-              <Ionicons name="flash" size={16} color={theme.mainComp} />
+              <Ionicons name="flash" size={13} color={theme.mainCompText} />
+              <Text style={[styles.quickPillText, { color: theme.mainCompText }]}>
+                Quick
+              </Text>
             </Pressable>
           </View>
         </View>
       </View>
 
-      {/* Main Scrollable Content */}
-      <ScrollView
-        onScroll={handleScroll}
-        scrollEventThrottle={16}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: 100 + insets.bottom },
-        ]}
-      >
-        <Animated.View
-          style={{
-            opacity: tabFade,
-            transform: [{ translateY: tabSlide }],
+      {/* Floating Quick Bubble */}
+      {floatingBubbleEnabled && (
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setShortcutVisible(true);
           }}
+          style={[
+            styles.floatingBubble,
+            {
+              backgroundColor: theme.mainComp,
+              borderColor: theme.border,
+              bottom: 84 + insets.bottom,
+            },
+          ]}
         >
-        {activeTab === 'home' && (
-          <HomeScreen
-            theme={theme}
-            currency={settings.currency}
-            monthlyBudget={settings.monthlyBudget}
-            categories={categories}
-            transactions={transactions}
-            onOpenAnalytics={() => switchTab('analytics')}
-            onDeleteTransaction={confirmDeleteTransaction}
-          />
-        )}
+          <Text style={[styles.floatingBubbleText, { color: theme.mainCompText }]}>
+            {settings.currency}
+          </Text>
+        </Pressable>
+      )}
 
-        {activeTab === 'calendar' && (
-          <CalendarScreen
-            theme={theme}
-            currency={settings.currency}
-            categories={categories}
-            transactions={transactions}
-            onDeleteTransaction={confirmDeleteTransaction}
-          />
-        )}
-
-        {activeTab === 'analytics' && (
-          <AnalyticsScreen
-            theme={theme}
-            currency={settings.currency}
-            categories={categories}
-            transactions={transactions}
-            onOpenNewCategory={() => setNewCatVisible(true)}
-          />
-        )}
-
-        {activeTab === 'settings' && (
-          <SettingsScreen
-            theme={theme}
-            settings={settings}
-            onUpdateSettings={handleUpdateSettings}
-            onOpenShortcutPopup={() => setShortcutVisible(true)}
-            onClearTransactions={async () => {
-              await clearAllTransactions();
-              await refreshData();
-            }}
-          />
-        )}
-        </Animated.View>
-      </ScrollView>
-
-      {/* Consistent 5-Tab Bottom Navigation Bar */}
+      {/* Floating Rounded Pill Bottom Dock */}
       <View
         style={[
-          styles.bottomNav,
+          styles.bottomDock,
           {
-            backgroundColor: theme.navBg,
-            borderTopColor: theme.border,
-            paddingBottom: Math.max(insets.bottom, 10),
+            backgroundColor: theme.bgCanvas,
+            borderColor: theme.border,
+            bottom: Math.max(insets.bottom, 10),
           },
         ]}
       >
+
         <Pressable
           onPress={() => switchTab('home')}
-          style={styles.navItem}
+          style={[
+            styles.navItem,
+            activeTab === 'home' && { backgroundColor: `${theme.mainComp}18` },
+          ]}
         >
           <Ionicons
             name={activeTab === 'home' ? 'home' : 'home-outline'}
-            size={18}
+            size={17}
             color={activeTab === 'home' ? theme.mainComp : theme.textSecondary}
           />
           <Text
@@ -377,7 +557,7 @@ function TackerAppContent() {
               styles.navLabel,
               {
                 color: activeTab === 'home' ? theme.mainComp : theme.textSecondary,
-                fontWeight: activeTab === 'home' ? '800' : '600',
+                fontFamily: activeTab === 'home' ? FONTS.extraBold : FONTS.semiBold,
               },
             ]}
           >
@@ -387,11 +567,14 @@ function TackerAppContent() {
 
         <Pressable
           onPress={() => switchTab('calendar')}
-          style={styles.navItem}
+          style={[
+            styles.navItem,
+            activeTab === 'calendar' && { backgroundColor: `${theme.mainComp}18` },
+          ]}
         >
           <Ionicons
             name={activeTab === 'calendar' ? 'calendar' : 'calendar-outline'}
-            size={18}
+            size={17}
             color={activeTab === 'calendar' ? theme.mainComp : theme.textSecondary}
           />
           <Text
@@ -399,7 +582,7 @@ function TackerAppContent() {
               styles.navLabel,
               {
                 color: activeTab === 'calendar' ? theme.mainComp : theme.textSecondary,
-                fontWeight: activeTab === 'calendar' ? '800' : '600',
+                fontFamily: activeTab === 'calendar' ? FONTS.extraBold : FONTS.semiBold,
               },
             ]}
           >
@@ -407,7 +590,6 @@ function TackerAppContent() {
           </Text>
         </Pressable>
 
-        {/* Center Floating + Button */}
         <Animated.View style={{ transform: [{ scale: fabScale }] }}>
           <Pressable
             onPressIn={() => {
@@ -423,20 +605,26 @@ function TackerAppContent() {
                 useNativeDriver: true,
               }).start();
             }}
-            onPress={() => setAddVisible(true)}
+            onPress={() => {
+              setAddInitialType('expense');
+              setAddVisible(true);
+            }}
             style={[styles.fab, { backgroundColor: theme.mainComp }]}
           >
-            <Ionicons name="add" size={24} color={theme.mainCompText} />
+            <Ionicons name="add" size={22} color={theme.mainCompText} />
           </Pressable>
         </Animated.View>
 
         <Pressable
           onPress={() => switchTab('analytics')}
-          style={styles.navItem}
+          style={[
+            styles.navItem,
+            activeTab === 'analytics' && { backgroundColor: `${theme.mainComp}18` },
+          ]}
         >
           <Ionicons
             name={activeTab === 'analytics' ? 'bar-chart' : 'bar-chart-outline'}
-            size={18}
+            size={17}
             color={activeTab === 'analytics' ? theme.mainComp : theme.textSecondary}
           />
           <Text
@@ -444,21 +632,25 @@ function TackerAppContent() {
               styles.navLabel,
               {
                 color: activeTab === 'analytics' ? theme.mainComp : theme.textSecondary,
-                fontWeight: activeTab === 'analytics' ? '800' : '600',
+                fontFamily:
+                  activeTab === 'analytics' ? FONTS.extraBold : FONTS.semiBold,
               },
             ]}
           >
-            Charts
+            Category
           </Text>
         </Pressable>
 
         <Pressable
           onPress={() => switchTab('settings')}
-          style={styles.navItem}
+          style={[
+            styles.navItem,
+            activeTab === 'settings' && { backgroundColor: `${theme.mainComp}18` },
+          ]}
         >
           <Ionicons
             name={activeTab === 'settings' ? 'settings' : 'settings-outline'}
-            size={18}
+            size={17}
             color={activeTab === 'settings' ? theme.mainComp : theme.textSecondary}
           />
           <Text
@@ -466,7 +658,8 @@ function TackerAppContent() {
               styles.navLabel,
               {
                 color: activeTab === 'settings' ? theme.mainComp : theme.textSecondary,
-                fontWeight: activeTab === 'settings' ? '800' : '600',
+                fontFamily:
+                  activeTab === 'settings' ? FONTS.extraBold : FONTS.semiBold,
               },
             ]}
           >
@@ -478,6 +671,7 @@ function TackerAppContent() {
       {/* Modals */}
       <QuickAddModal
         visible={addVisible}
+        initialType={addInitialType}
         categories={categories}
         theme={theme}
         currency={settings.currency}
@@ -533,10 +727,14 @@ export default function App() {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   loader: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  headerOuter: {
-    zIndex: 10,
-    paddingBottom: 10,
-    paddingHorizontal: 16,
+  headerOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 20,
+    paddingHorizontal: 18,
+    justifyContent: 'center',
     overflow: 'hidden',
   },
   headerInner: {
@@ -544,21 +742,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  headerLeft: {
+  brandGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
-  avatar: {
-    width: 36,
-    height: 36,
+  brandBadge: {
+    width: 34,
+    height: 34,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: { fontSize: 13, fontWeight: '800' },
-  headerSub: { fontSize: 11, fontWeight: '500' },
-  headerTitle: { fontSize: 16, fontWeight: '800' },
+  brandBadgeText: {
+    fontSize: 15,
+    fontFamily: FONTS.extraBold,
+  },
+  brandName: {
+    fontSize: 15,
+    fontFamily: FONTS.extraBold,
+    letterSpacing: -0.2,
+    lineHeight: 18,
+  },
+  brandSub: {
+    fontSize: 10,
+    fontFamily: FONTS.semiBold,
+    lineHeight: 13,
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -567,40 +777,71 @@ const styles = StyleSheet.create({
   iconBtn: {
     width: 34,
     height: 34,
-    borderRadius: 11,
+    borderRadius: 13,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 6,
+  quickPill: {
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
-  bottomNav: {
+  quickPillText: {
+    fontSize: 12,
+    fontFamily: FONTS.extraBold,
+  },
+  scrollContent: {},
+  paddedScreen: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  bottomDock: {
     position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderTopWidth: 1,
+    left: 14,
+    right: 14,
+    borderRadius: 26,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    paddingTop: 8,
+    paddingVertical: 7,
+    paddingHorizontal: 6,
+    overflow: 'hidden',
+    elevation: 8,
   },
   navItem: {
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
-    width: 56,
+    gap: 2,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 16,
   },
   navLabel: { fontSize: 10 },
   fab: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    marginTop: -22,
+    width: 42,
+    height: 42,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 5,
+  },
+  floatingBubble: {
+    position: 'absolute',
+    right: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+  },
+  floatingBubbleText: {
+    fontSize: 18,
+    fontFamily: FONTS.extraBold,
   },
 });

@@ -1,29 +1,44 @@
-import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Category, PeriodType, Transaction } from '../types';
+import { Category, PendingTransaction, PeriodType, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
-import { formatCurrency, toDateKey } from '../utils/format';
+import { FONTS } from '../theme/fonts';
+import { formatCurrency, getGreeting, toDateKey } from '../utils/format';
 import { BarDatum, TrendBarChart } from '../components/TrendBarChart';
 
 interface HomeScreenProps {
   theme: ThemePalette;
+  userName: string;
   currency: string;
   monthlyBudget: number;
   categories: Category[];
   transactions: Transaction[];
+  pendingTransactions: PendingTransaction[];
+  scrollY: Animated.Value;
   onOpenAnalytics: () => void;
   onDeleteTransaction: (id: number) => void;
+  onApprovePending: (pendingId: number, categoryId: number) => void;
+  onDismissPending: (pendingId: number) => void;
+  onAddIncome?: () => void;
+  onDoubleTapHero?: () => void;
 }
 
 export function HomeScreen({
   theme,
+  userName,
   currency,
   monthlyBudget,
   categories,
   transactions,
+  pendingTransactions,
+  scrollY,
   onOpenAnalytics,
   onDeleteTransaction,
+  onApprovePending,
+  onDismissPending,
+  onAddIncome,
+  onDoubleTapHero,
 }: HomeScreenProps) {
   const [period, setPeriod] = useState<PeriodType>('monthly');
   const [customStart, setCustomStart] = useState(() => {
@@ -32,6 +47,43 @@ export function HomeScreen({
     return toDateKey(d);
   });
   const [customEnd, setCustomEnd] = useState(() => toDateKey(new Date()));
+
+  const lastHeroTapRef = useRef(0);
+  const heroScale = useRef(new Animated.Value(1)).current;
+  const sheetSlide = useRef(new Animated.Value(20)).current;
+  const sheetFade = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.spring(sheetSlide, {
+        toValue: 0,
+        friction: 8,
+        tension: 60,
+        useNativeDriver: true,
+      }),
+      Animated.timing(sheetFade, {
+        toValue: 1,
+        duration: 320,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [sheetSlide, sheetFade]);
+
+  const handleHeroPress = () => {
+    Animated.sequence([
+      Animated.timing(heroScale, { toValue: 0.98, duration: 80, useNativeDriver: true }),
+      Animated.spring(heroScale, { toValue: 1, friction: 5, useNativeDriver: true }),
+    ]).start();
+
+    if (!onDoubleTapHero) return;
+    const now = Date.now();
+    if (now - lastHeroTapRef.current < 380) {
+      lastHeroTapRef.current = 0;
+      onDoubleTapHero();
+    } else {
+      lastHeroTapRef.current = now;
+    }
+  };
 
   const catMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c])),
@@ -115,13 +167,12 @@ export function HomeScreen({
       }
       return {
         filteredTxns: customTxns,
-        periodLabel: `Custom (${customStart.slice(5)} → ${customEnd.slice(5)})`,
+        periodLabel: `Custom (${rangeStart.slice(5)} → ${rangeEnd.slice(5)})`,
         periodBudget: monthlyBudget,
         barData: bars,
       };
     }
 
-    // Monthly
     const monthPrefix = todayStr.slice(0, 7);
     const monthTxns = transactions.filter((t) => t.date.startsWith(monthPrefix));
     const weekSums = [0, 0, 0, 0];
@@ -134,7 +185,7 @@ export function HomeScreen({
       });
     return {
       filteredTxns: monthTxns,
-      periodLabel: now.toLocaleString('en-US', { month: 'long' }) + ' Spending',
+      periodLabel: now.toLocaleString('en-US', { month: 'long' }) + ' Spent',
       periodBudget: monthlyBudget,
       barData: [
         { label: 'W1', value: weekSums[0] },
@@ -165,7 +216,11 @@ export function HomeScreen({
     100,
     Math.round((totalExpense / Math.max(periodBudget, 1)) * 100)
   );
-  const savedAmount = Math.max(0, totalIncome - totalExpense);
+  const remainingBudget = Math.max(0, periodBudget - totalExpense);
+  const savedAmount =
+    totalIncome > 0
+      ? Math.max(0, totalIncome - totalExpense)
+      : Math.max(0, periodBudget - totalExpense);
 
   const topCategories = useMemo(() => {
     const totals = new Map<number, number>();
@@ -193,304 +248,493 @@ export function HomeScreen({
     [todayTxns]
   );
 
+  // Scroll parallax for Big Editorial Greeting
+  const greetingOpacity = scrollY.interpolate({
+    inputRange: [0, 80],
+    outputRange: [1, 0.12],
+    extrapolate: 'clamp',
+  });
+  const greetingTranslate = scrollY.interpolate({
+    inputRange: [0, 80],
+    outputRange: [0, -14],
+    extrapolate: 'clamp',
+  });
+  const greetingScale = scrollY.interpolate({
+    inputRange: [0, 80],
+    outputRange: [1, 0.94],
+    extrapolate: 'clamp',
+  });
+
   return (
-    <View style={styles.container}>
-      {/* Period Switcher */}
-      <View
+    <View style={styles.root}>
+      {/* Big Bold Editorial Greeting on Canvas */}
+      <Animated.View
         style={[
-          styles.periodCard,
-          { backgroundColor: theme.bgCard, borderColor: theme.border },
+          styles.greetingWrap,
+          {
+            opacity: greetingOpacity,
+            transform: [
+              { translateY: greetingTranslate },
+              { scale: greetingScale },
+            ],
+          },
         ]}
       >
-        {(['daily', 'weekly', 'monthly', 'custom'] as PeriodType[]).map((p) => {
-          const active = period === p;
-          return (
-            <Pressable
-              key={p}
-              onPress={() => setPeriod(p)}
-              style={[
-                styles.periodBtn,
-                active && { backgroundColor: theme.mainComp },
-              ]}
-            >
-              <Text
+        <View style={styles.helloNameRow}>
+          <Text style={[styles.helloLabel, { color: theme.textSecondary }]}>
+            Hello,
+          </Text>
+          <Text
+            style={[styles.bigName, { color: theme.mainComp }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+          >
+            {userName}.
+          </Text>
+        </View>
+        <Text style={[styles.remainingLine, { color: theme.textSecondary }]}>
+          {getGreeting()} • You have{' '}
+          <Text style={{ color: theme.income, fontFamily: FONTS.extraBold }}>
+            {formatCurrency(remainingBudget, currency)}
+          </Text>{' '}
+          left in your budget
+        </Text>
+      </Animated.View>
+
+      {/* Rounded-Up Native Sheet Container */}
+      <Animated.View
+        style={[
+          styles.sheet,
+          {
+            backgroundColor: theme.bgCard,
+            borderColor: theme.border,
+            opacity: sheetFade,
+            transform: [{ translateY: sheetSlide }],
+          },
+        ]}
+      >
+        {/* Period Switcher */}
+        <View style={[styles.periodCard, { backgroundColor: theme.bgSubtle }]}>
+          {(['daily', 'weekly', 'monthly', 'custom'] as PeriodType[]).map((p) => {
+            const active = period === p;
+            return (
+              <Pressable
+                key={p}
+                onPress={() => setPeriod(p)}
                 style={[
-                  styles.periodText,
-                  { color: active ? theme.mainCompText : theme.textSecondary },
+                  styles.periodBtn,
+                  active && { backgroundColor: theme.mainComp },
                 ]}
               >
-                {p.charAt(0).toUpperCase() + p.slice(1)}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {/* Custom Date Range */}
-      {period === 'custom' && (
-        <View
-          style={[
-            styles.customBar,
-            { backgroundColor: theme.bgCard, borderColor: theme.border },
-          ]}
-        >
-          <Text style={[styles.customLabel, { color: theme.mainComp }]}>Range:</Text>
-          <TextInput
-            value={customStart}
-            onChangeText={setCustomStart}
-            placeholder="YYYY-MM-DD"
-            style={[
-              styles.dateInput,
-              {
-                backgroundColor: theme.bgSubtle,
-                borderColor: theme.border,
-                color: theme.textPrimary,
-              },
-            ]}
-          />
-          <Text style={{ color: theme.textSecondary }}>→</Text>
-          <TextInput
-            value={customEnd}
-            onChangeText={setCustomEnd}
-            placeholder="YYYY-MM-DD"
-            style={[
-              styles.dateInput,
-              {
-                backgroundColor: theme.bgSubtle,
-                borderColor: theme.border,
-                color: theme.textPrimary,
-              },
-            ]}
-          />
-        </View>
-      )}
-
-      {/* Main Component: Hero Card */}
-      <View style={[styles.heroCard, { backgroundColor: theme.mainComp }]}>
-        <View style={styles.heroTop}>
-          <Text style={[styles.heroLabel, { color: theme.heroSub }]}>
-            {periodLabel}
-          </Text>
-          <View style={[styles.heroBadge, { backgroundColor: theme.heroChip }]}>
-            <Text style={[styles.heroBadgeText, { color: theme.mainCompText }]}>
-              {budgetPct}% of budget
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.heroAmountRow}>
-          <Text style={[styles.heroAmount, { color: theme.mainCompText }]}>
-            {formatCurrency(totalExpense, currency)}
-          </Text>
-          <Text style={[styles.heroLimit, { color: theme.heroSub }]}>
-            Limit {formatCurrency(periodBudget, currency)}
-          </Text>
-        </View>
-
-        <View style={[styles.progressTrack, { backgroundColor: theme.heroChip }]}>
-          <View
-            style={[
-              styles.progressFill,
-              { width: `${budgetPct}%`, backgroundColor: theme.mainCompText },
-            ]}
-          />
-        </View>
-
-        <View style={[styles.heroFooter, { borderTopColor: theme.heroDivider }]}>
-          <View style={[styles.heroStat, { backgroundColor: theme.heroChip }]}>
-            <View style={[styles.statIcon, { backgroundColor: theme.heroChip }]}>
-              <Ionicons name="arrow-down" size={13} color={theme.mainCompText} />
-            </View>
-            <View>
-              <Text style={[styles.statLabel, { color: theme.heroSub }]}>Income</Text>
-              <Text style={[styles.statVal, { color: theme.mainCompText }]}>
-                {formatCurrency(totalIncome, currency)}
-              </Text>
-            </View>
-          </View>
-
-          <View style={[styles.heroStat, { backgroundColor: theme.heroChip }]}>
-            <View style={[styles.statIcon, { backgroundColor: theme.heroChip }]}>
-              <Ionicons name="arrow-up" size={13} color={theme.mainCompText} />
-            </View>
-            <View>
-              <Text style={[styles.statLabel, { color: theme.heroSub }]}>Saved</Text>
-              <Text style={[styles.statVal, { color: theme.mainCompText }]}>
-                {formatCurrency(savedAmount, currency)}
-              </Text>
-            </View>
-          </View>
-        </View>
-      </View>
-
-      {/* Multicolor Spending Trend */}
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: theme.bgCard, borderColor: theme.border },
-        ]}
-      >
-        <View style={styles.cardHeader}>
-          <View style={styles.cardTitleWrap}>
-            <View style={[styles.smallIconBox, { backgroundColor: theme.bgSubtle }]}>
-              <Ionicons name="trending-up" size={14} color={theme.mainComp} />
-            </View>
-            <View>
-              <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
-                Spending Trend
-              </Text>
-              <Text style={[styles.cardSub, { color: theme.textSecondary }]}>
-                Expense per period
-              </Text>
-            </View>
-          </View>
-          <View style={[styles.avgPill, { backgroundColor: theme.bgSubtle }]}>
-            <Text style={[styles.avgText, { color: theme.mainComp }]}>
-              {filteredTxns.filter((t) => t.type === 'expense').length} txns
-            </Text>
-          </View>
-        </View>
-        <TrendBarChart data={barData} theme={theme} currency={currency} />
-      </View>
-
-      {/* Top Categories */}
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: theme.bgCard, borderColor: theme.border },
-        ]}
-      >
-        <View style={styles.cardHeader}>
-          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
-            Top Categories
-          </Text>
-          <Pressable onPress={onOpenAnalytics}>
-            <Text style={[styles.seeAll, { color: theme.mainComp }]}>
-              All {categories.length} →
-            </Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.catList}>
-          {topCategories.map((c) => {
-            const pct = Math.min(
-              100,
-              Math.round((c.spent / Math.max(c.monthlyBudget, 1)) * 100)
-            );
-            return (
-              <View key={c.id} style={styles.catRow}>
-                <View style={[styles.emojiBox, { backgroundColor: theme.bgSubtle }]}>
-                  <Text style={styles.emoji}>{c.emoji}</Text>
-                </View>
-                <View style={styles.catInfo}>
-                  <View style={styles.catTopLine}>
-                    <Text style={[styles.catName, { color: theme.textPrimary }]}>
-                      {c.name}
-                    </Text>
-                    <Text style={[styles.catAmt, { color: theme.textPrimary }]}>
-                      {formatCurrency(c.spent, currency)}{' '}
-                      <Text style={{ color: theme.textSecondary, fontWeight: '400' }}>
-                        / {formatCurrency(c.monthlyBudget, currency)}
-                      </Text>
-                    </Text>
-                  </View>
-                  <View style={[styles.barTrack, { backgroundColor: theme.bgSubtle }]}>
-                    <View
-                      style={[
-                        styles.barFill,
-                        { width: `${pct}%`, backgroundColor: c.color },
-                      ]}
-                    />
-                  </View>
-                </View>
-              </View>
+                <Text
+                  style={[
+                    styles.periodText,
+                    { color: active ? theme.mainCompText : theme.textSecondary },
+                  ]}
+                >
+                  {p.charAt(0).toUpperCase() + p.slice(1)}
+                </Text>
+              </Pressable>
             );
           })}
         </View>
-      </View>
 
-      {/* Today's Transactions */}
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: theme.bgCard, borderColor: theme.border },
-        ]}
-      >
-        <View style={styles.cardHeader}>
-          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>Today</Text>
-          <View style={[styles.todayPill, { backgroundColor: theme.bgSubtle }]}>
-            <Text style={[styles.todayTotal, { color: theme.expense }]}>
-              -{formatCurrency(todayTotal, currency)}
-            </Text>
+        {/* Pending Auto-Detected Payments (Needs Category Approval) */}
+        {pendingTransactions.length > 0 && (
+          <View
+            style={[
+              styles.innerCard,
+              {
+                backgroundColor: theme.bgSubtle,
+                borderColor: theme.mainComp,
+                borderWidth: 1.5,
+              },
+            ]}
+          >
+            <View style={styles.cardHeader}>
+              <View>
+                <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+                  ⏳ Pending Approval ({pendingTransactions.length})
+                </Text>
+                <Text style={[styles.cardSub, { color: theme.textSecondary }]}>
+                  Pick a category to approve &amp; save into Tracker
+                </Text>
+              </View>
+            </View>
+
+            {pendingTransactions.map((p) => (
+              <View
+                key={p.id}
+                style={[
+                  styles.pendingItem,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                ]}
+              >
+                <View style={styles.pendingTopRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.pendingAmt, { color: theme.expense }]}>
+                      {formatCurrency(p.amount, currency)}
+                    </Text>
+                    <Text
+                      style={[styles.pendingMeta, { color: theme.textPrimary }]}
+                      numberOfLines={1}
+                    >
+                      {p.note || 'Unknown Merchant'} • {p.paymentMode} • {p.date}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => onDismissPending(p.id)}
+                    hitSlop={8}
+                    style={[styles.dismissBtn, { backgroundColor: theme.bgSubtle }]}
+                  >
+                    <Ionicons name="close" size={14} color={theme.textSecondary} />
+                  </Pressable>
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.pendingCatRow}
+                >
+                  {categories.map((c) => (
+                    <Pressable
+                      key={c.id}
+                      onPress={() => onApprovePending(p.id, c.id)}
+                      style={[
+                        styles.pendingCatChip,
+                        { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 13 }}>{c.emoji}</Text>
+                      <Text style={[styles.pendingCatText, { color: theme.textPrimary }]}>
+                        {c.name}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            ))}
           </View>
+        )}
+
+        {/* Custom Date Range */}
+        {period === 'custom' && (
+          <View
+            style={[
+              styles.customBar,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.customLabel, { color: theme.mainComp }]}>Range:</Text>
+            <TextInput
+              value={customStart}
+              onChangeText={setCustomStart}
+              placeholder="YYYY-MM-DD"
+              style={[
+                styles.dateInput,
+                {
+                  backgroundColor: theme.bgCard,
+                  borderColor: theme.border,
+                  color: theme.textPrimary,
+                },
+              ]}
+            />
+            <Text style={{ color: theme.textSecondary }}>→</Text>
+            <TextInput
+              value={customEnd}
+              onChangeText={setCustomEnd}
+              placeholder="YYYY-MM-DD"
+              style={[
+                styles.dateInput,
+                {
+                  backgroundColor: theme.bgCard,
+                  borderColor: theme.border,
+                  color: theme.textPrimary,
+                },
+              ]}
+            />
+          </View>
+        )}
+
+        {/* Main Component: Big Typography Hero Card */}
+        <Animated.View style={{ transform: [{ scale: heroScale }] }}>
+          <Pressable
+            onPress={handleHeroPress}
+            style={[styles.heroCard, { backgroundColor: theme.mainComp }]}
+          >
+            <View style={styles.heroTop}>
+              <Text style={[styles.heroLabel, { color: theme.heroSub }]}>
+                {periodLabel.toUpperCase()}
+              </Text>
+              <View style={[styles.heroBadge, { backgroundColor: theme.heroChip }]}>
+                <Text style={[styles.heroBadgeText, { color: theme.mainCompText }]}>
+                  {budgetPct}% used
+                </Text>
+              </View>
+            </View>
+
+            <Text style={[styles.heroAmount, { color: theme.mainCompText }]}>
+              {formatCurrency(totalExpense, currency)}
+            </Text>
+
+            <View style={[styles.progressTrack, { backgroundColor: theme.heroChip }]}>
+              <View
+                style={[
+                  styles.progressFill,
+                  { width: `${budgetPct}%`, backgroundColor: theme.mainCompText },
+                ]}
+              />
+            </View>
+
+            <View style={[styles.heroFooter, { borderTopColor: theme.heroDivider }]}>
+              <Pressable
+                onPress={onAddIncome}
+                style={[styles.heroStat, { backgroundColor: theme.heroChip }]}
+              >
+                <View style={[styles.statIcon, { backgroundColor: '#10B981' }]}>
+                  <Ionicons name="arrow-down" size={12} color="#FFFFFF" />
+                </View>
+                <View>
+                  <Text style={[styles.statLabel, { color: theme.heroSub }]}>
+                    Income {onAddIncome ? '+' : ''}
+                  </Text>
+                  <Text style={[styles.statVal, { color: theme.mainCompText }]}>
+                    {formatCurrency(totalIncome, currency)}
+                  </Text>
+                </View>
+              </Pressable>
+
+              <View style={[styles.heroStat, { backgroundColor: theme.heroChip }]}>
+                <View style={[styles.statIcon, { backgroundColor: '#F59E0B' }]}>
+                  <Ionicons name="wallet" size={12} color="#FFFFFF" />
+                </View>
+                <View>
+                  <Text style={[styles.statLabel, { color: theme.heroSub }]}>
+                    {totalIncome > 0 ? 'Saved' : 'Budget Left'}
+                  </Text>
+                  <Text style={[styles.statVal, { color: theme.mainCompText }]}>
+                    {formatCurrency(savedAmount, currency)}
+                  </Text>
+                </View>
+              </View>
+            </View>
+          </Pressable>
+        </Animated.View>
+
+        {/* Multicolor Spending Trend */}
+        <View
+          style={[
+            styles.innerCard,
+            { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+          ]}
+        >
+          <View style={styles.cardHeader}>
+            <View style={styles.cardTitleWrap}>
+              <View style={[styles.smallIconBox, { backgroundColor: '#0EA5E922' }]}>
+                <Ionicons name="trending-up" size={14} color="#0EA5E9" />
+              </View>
+              <View>
+                <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+                  Spending Trend
+                </Text>
+                <Text style={[styles.cardSub, { color: theme.textSecondary }]}>
+                  Expense per period
+                </Text>
+              </View>
+            </View>
+            <View style={[styles.avgPill, { backgroundColor: theme.bgCard }]}>
+              <Text style={[styles.avgText, { color: '#0EA5E9' }]}>
+                {filteredTxns.filter((t) => t.type === 'expense').length} txns
+              </Text>
+            </View>
+          </View>
+          <TrendBarChart data={barData} theme={theme} currency={currency} />
         </View>
 
-        {todayTxns.length === 0 ? (
-          <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-            No transactions logged today. Tap + to add one!
-          </Text>
-        ) : (
-          <View style={styles.txnList}>
-            {todayTxns.map((t, idx) => {
-              const cat = catMap.get(t.categoryId);
-              const isExp = t.type === 'expense';
+        {/* Top Categories with Colored Emoji Badges */}
+        <View
+          style={[
+            styles.innerCard,
+            { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+          ]}
+        >
+          <View style={styles.cardHeader}>
+            <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+              Top Categories
+            </Text>
+            <Pressable onPress={onOpenAnalytics}>
+              <Text style={[styles.seeAll, { color: theme.mainComp }]}>
+                All {categories.length} →
+              </Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.catList}>
+            {topCategories.map((c) => {
+              const pct =
+                totalExpense > 0
+                  ? Math.min(100, Math.round((c.spent / totalExpense) * 100))
+                  : 0;
               return (
-                <Pressable
-                  key={t.id}
-                  onLongPress={() => onDeleteTransaction(t.id)}
-                  style={[
-                    styles.txnRow,
-                    idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
-                  ]}
-                >
-                  <View style={styles.txnLeft}>
-                    <View style={[styles.emojiBox, { backgroundColor: theme.bgSubtle }]}>
-                      <Text style={styles.emoji}>{cat?.emoji ?? '💸'}</Text>
-                    </View>
-                    <View>
-                      <Text style={[styles.txnTitle, { color: theme.textPrimary }]}>
-                        {t.note || cat?.name || 'Transaction'}
-                      </Text>
-                      <Text style={[styles.txnMeta, { color: theme.textSecondary }]}>
-                        {cat?.name ?? 'Other'} • {t.paymentMode}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text
+                <View key={c.id} style={styles.catRow}>
+                  <View
                     style={[
-                      styles.txnAmount,
-                      { color: isExp ? theme.expense : theme.income },
+                      styles.emojiBox,
+                      { backgroundColor: `${c.color}22` },
                     ]}
                   >
-                    {isExp ? '-' : '+'}
-                    {formatCurrency(t.amount, currency)}
-                  </Text>
-                </Pressable>
+                    <Text style={styles.emoji}>{c.emoji}</Text>
+                  </View>
+                  <View style={styles.catInfo}>
+                    <View style={styles.catTopLine}>
+                      <Text style={[styles.catName, { color: theme.textPrimary }]}>
+                        {c.name}
+                      </Text>
+                      <Text style={[styles.catAmt, { color: theme.textPrimary }]}>
+                        {formatCurrency(c.spent, currency)}{' '}
+                        <Text
+                          style={{
+                            color: theme.textSecondary,
+                            fontFamily: FONTS.medium,
+                          }}
+                        >
+                          ({pct}%)
+                        </Text>
+                      </Text>
+                    </View>
+                    <View style={[styles.barTrack, { backgroundColor: theme.bgCard }]}>
+                      <View
+                        style={[
+                          styles.barFill,
+                          { width: `${pct}%`, backgroundColor: c.color },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                </View>
               );
             })}
           </View>
-        )}
-      </View>
+        </View>
+
+        {/* Today's Transactions */}
+        <View
+          style={[
+            styles.innerCard,
+            { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+          ]}
+        >
+          <View style={styles.cardHeader}>
+            <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>Today</Text>
+            <View style={[styles.todayPill, { backgroundColor: theme.bgCard }]}>
+              <Text style={[styles.todayTotal, { color: theme.expense }]}>
+                -{formatCurrency(todayTotal, currency)}
+              </Text>
+            </View>
+          </View>
+
+          {todayTxns.length === 0 ? (
+            <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+              No transactions logged today. Tap + or shake to add!
+            </Text>
+          ) : (
+            <View>
+              {todayTxns.map((t, idx) => {
+                const cat = catMap.get(t.categoryId);
+                const isExp = t.type === 'expense';
+                const badgeTint = cat ? `${cat.color}22` : theme.bgCard;
+                return (
+                  <Pressable
+                    key={t.id}
+                    onLongPress={() => onDeleteTransaction(t.id)}
+                    style={[
+                      styles.txnRow,
+                      idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+                    ]}
+                  >
+                    <View style={styles.txnLeft}>
+                      <View style={[styles.emojiBox, { backgroundColor: badgeTint }]}>
+                        <Text style={styles.emoji}>{cat?.emoji ?? '💸'}</Text>
+                      </View>
+                      <View>
+                        <Text style={[styles.txnTitle, { color: theme.textPrimary }]}>
+                          {t.note || cat?.name || 'Transaction'}
+                        </Text>
+                        <Text style={[styles.txnMeta, { color: theme.textSecondary }]}>
+                          {cat?.name ?? 'Other'} • {t.paymentMode}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text
+                      style={[
+                        styles.txnAmount,
+                        { color: isExp ? theme.expense : theme.income },
+                      ]}
+                    >
+                      {isExp ? '-' : '+'}
+                      {formatCurrency(t.amount, currency)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      </Animated.View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { gap: 14 },
+  root: { gap: 4 },
+  greetingWrap: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 26,
+  },
+  helloNameRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+  },
+  helloLabel: {
+    fontSize: 16,
+    fontFamily: FONTS.semiBold,
+  },
+  bigName: {
+    fontSize: 40,
+    fontFamily: FONTS.displayBold,
+    letterSpacing: -0.8,
+    lineHeight: 46,
+    flexShrink: 1,
+  },
+  remainingLine: {
+    fontSize: 13,
+    fontFamily: FONTS.semiBold,
+    marginTop: 8,
+  },
+  sheet: {
+    borderTopLeftRadius: 34,
+    borderTopRightRadius: 34,
+    borderTopWidth: 1,
+    paddingHorizontal: 16,
+    paddingTop: 18,
+    paddingBottom: 24,
+    gap: 14,
+  },
   periodCard: {
     flexDirection: 'row',
     padding: 4,
     borderRadius: 16,
-    borderWidth: 1,
     gap: 4,
   },
   periodBtn: {
     flex: 1,
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderRadius: 12,
     alignItems: 'center',
   },
-  periodText: { fontSize: 12, fontWeight: '700' },
+  periodText: { fontSize: 12, fontFamily: FONTS.bold },
   customBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -499,7 +743,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
   },
-  customLabel: { fontSize: 12, fontWeight: '800' },
+  customLabel: { fontSize: 12, fontFamily: FONTS.extraBold },
   dateInput: {
     flex: 1,
     borderWidth: 1,
@@ -507,32 +751,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 5,
     fontSize: 11,
-    fontWeight: '600',
+    fontFamily: FONTS.semiBold,
   },
   heroCard: {
-    borderRadius: 24,
-    padding: 16,
-    gap: 10,
+    borderRadius: 28,
+    padding: 18,
+    gap: 12,
   },
   heroTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  heroLabel: { fontSize: 12, fontWeight: '600' },
+  heroLabel: { fontSize: 11, fontFamily: FONTS.bold, letterSpacing: 0.8 },
   heroBadge: {
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 99,
   },
-  heroBadgeText: { fontSize: 11, fontWeight: '700' },
-  heroAmountRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-  },
-  heroAmount: { fontSize: 30, fontWeight: '800', letterSpacing: -0.5 },
-  heroLimit: { fontSize: 12, fontWeight: '600' },
+  heroBadgeText: { fontSize: 11, fontFamily: FONTS.bold },
+  heroAmount: { fontSize: 38, fontFamily: FONTS.extraBold, letterSpacing: -1, lineHeight: 44 },
   progressTrack: {
     height: 7,
     borderRadius: 4,
@@ -555,7 +793,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    borderRadius: 12,
+    borderRadius: 14,
   },
   statIcon: {
     width: 24,
@@ -564,13 +802,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  statLabel: { fontSize: 10, fontWeight: '600' },
-  statVal: { fontSize: 13, fontWeight: '800' },
-  card: {
-    borderRadius: 20,
+  statLabel: { fontSize: 10, fontFamily: FONTS.semiBold },
+  statVal: { fontSize: 13, fontFamily: FONTS.extraBold },
+  innerCard: {
+    borderRadius: 24,
     borderWidth: 1,
-    padding: 14,
-    gap: 10,
+    padding: 15,
+    gap: 12,
   },
   cardHeader: {
     flexDirection: 'row',
@@ -589,39 +827,38 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cardTitle: { fontSize: 14, fontWeight: '800' },
-  cardSub: { fontSize: 11, fontWeight: '500' },
+  cardTitle: { fontSize: 14, fontFamily: FONTS.extraBold },
+  cardSub: { fontSize: 11, fontFamily: FONTS.medium },
   avgPill: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 8,
+    borderRadius: 10,
   },
-  avgText: { fontSize: 11, fontWeight: '700' },
-  seeAll: { fontSize: 12, fontWeight: '800' },
+  avgText: { fontSize: 11, fontFamily: FONTS.bold },
+  seeAll: { fontSize: 12, fontFamily: FONTS.extraBold },
   catList: { gap: 12 },
   catRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   emojiBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  emoji: { fontSize: 16 },
+  emoji: { fontSize: 17 },
   catInfo: { flex: 1, gap: 5 },
   catTopLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  catName: { fontSize: 12, fontWeight: '700' },
-  catAmt: { fontSize: 12, fontWeight: '700' },
+  catName: { fontSize: 13, fontFamily: FONTS.bold },
+  catAmt: { fontSize: 12, fontFamily: FONTS.bold },
   barTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
   barFill: { height: '100%', borderRadius: 3 },
-  todayPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
-  todayTotal: { fontSize: 12, fontWeight: '800' },
-  emptyText: { fontSize: 12, textAlign: 'center', paddingVertical: 12 },
-  txnList: {},
+  todayPill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
+  todayTotal: { fontSize: 12, fontFamily: FONTS.extraBold },
+  emptyText: { fontSize: 12, fontFamily: FONTS.medium, textAlign: 'center', paddingVertical: 12 },
   txnRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -629,7 +866,52 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   txnLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  txnTitle: { fontSize: 13, fontWeight: '700' },
-  txnMeta: { fontSize: 11, fontWeight: '500' },
-  txnAmount: { fontSize: 13, fontWeight: '800' },
+  txnTitle: { fontSize: 13, fontFamily: FONTS.bold },
+  txnMeta: { fontSize: 11, fontFamily: FONTS.medium },
+  txnAmount: { fontSize: 13, fontFamily: FONTS.extraBold },
+  pendingItem: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 12,
+    gap: 10,
+  },
+  pendingTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  pendingAmt: {
+    fontSize: 16,
+    fontFamily: FONTS.extraBold,
+  },
+  pendingMeta: {
+    fontSize: 12,
+    fontFamily: FONTS.semiBold,
+    marginTop: 2,
+  },
+  dismissBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingCatRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  pendingCatChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  pendingCatText: {
+    fontSize: 12,
+    fontFamily: FONTS.bold,
+  },
 });

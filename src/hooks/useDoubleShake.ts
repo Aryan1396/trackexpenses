@@ -3,47 +3,69 @@ import { Accelerometer } from 'expo-sensors';
 
 interface UseDoubleShakeOptions {
   enabled: boolean;
+  onFirstShake?: () => void;
   onDoubleShake: () => void;
 }
 
-const SHAKE_THRESHOLD_G = 2.15;
-const MIN_GAP_BETWEEN_SHAKES_MS = 220;
-const DOUBLE_SHAKE_WINDOW_MS = 1100;
-const COOLDOWN_AFTER_TRIGGER_MS = 1500;
+// Resting gravity is ~1.0g. Require two intentional firm shakes, ignoring normal movement/rebound.
+const SHAKE_DELTA_G = 1.3;
+const MIN_GAP_BETWEEN_SHAKES_MS = 320;
+const DOUBLE_SHAKE_WINDOW_MS = 1400;
+const COOLDOWN_AFTER_TRIGGER_MS = 2000;
 
-export function useDoubleShake({ enabled, onDoubleShake }: UseDoubleShakeOptions) {
-  const onShakeRef = useRef(onDoubleShake);
-  onShakeRef.current = onDoubleShake;
+export function useDoubleShake({
+  enabled,
+  onFirstShake,
+  onDoubleShake,
+}: UseDoubleShakeOptions) {
+  const onDoubleRef = useRef(onDoubleShake);
+  const onFirstRef = useRef(onFirstShake);
+  onDoubleRef.current = onDoubleShake;
+  onFirstRef.current = onFirstShake;
 
   useEffect(() => {
     if (!enabled) return;
 
+    let mounted = true;
+    let subscription: ReturnType<typeof Accelerometer.addListener> | null = null;
     let firstShakeAt = 0;
     let lastPeakAt = 0;
     let lastTriggerAt = 0;
 
-    Accelerometer.setUpdateInterval(80);
-    const subscription = Accelerometer.addListener(({ x, y, z }) => {
-      const now = Date.now();
-      if (now - lastTriggerAt < COOLDOWN_AFTER_TRIGGER_MS) return;
+    (async () => {
+      try {
+        const available = await Accelerometer.isAvailableAsync();
+        if (!available || !mounted) return;
 
-      const magnitude = Math.sqrt(x * x + y * y + z * z);
-      if (magnitude < SHAKE_THRESHOLD_G) return;
+        Accelerometer.setUpdateInterval(50);
+        subscription = Accelerometer.addListener(({ x, y, z }) => {
+          const now = Date.now();
+          if (now - lastTriggerAt < COOLDOWN_AFTER_TRIGGER_MS) return;
 
-      if (now - lastPeakAt < MIN_GAP_BETWEEN_SHAKES_MS) return;
-      lastPeakAt = now;
+          const magnitude = Math.sqrt(x * x + y * y + z * z);
+          const delta = Math.abs(magnitude - 1.0);
+          if (delta < SHAKE_DELTA_G) return;
 
-      if (firstShakeAt > 0 && now - firstShakeAt <= DOUBLE_SHAKE_WINDOW_MS) {
-        firstShakeAt = 0;
-        lastTriggerAt = now;
-        onShakeRef.current();
-      } else {
-        firstShakeAt = now;
+          if (now - lastPeakAt < MIN_GAP_BETWEEN_SHAKES_MS) return;
+          lastPeakAt = now;
+
+          if (firstShakeAt > 0 && now - firstShakeAt <= DOUBLE_SHAKE_WINDOW_MS) {
+            firstShakeAt = 0;
+            lastTriggerAt = now;
+            onDoubleRef.current();
+          } else {
+            firstShakeAt = now;
+            onFirstRef.current?.();
+          }
+        });
+      } catch {
+        // Sensor unavailable on device
       }
-    });
+    })();
 
     return () => {
-      subscription.remove();
+      mounted = false;
+      subscription?.remove();
     };
   }, [enabled]);
 }
