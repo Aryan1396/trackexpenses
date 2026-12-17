@@ -65,7 +65,8 @@ export async function initDatabase(): Promise<void> {
       monthly_budget INTEGER NOT NULL DEFAULT 30000,
       currency TEXT NOT NULL DEFAULT '₹',
       gesture_enabled INTEGER NOT NULL DEFAULT 0,
-      gesture_type TEXT NOT NULL DEFAULT 'overlay'
+      gesture_type TEXT NOT NULL DEFAULT 'overlay',
+      profile_done INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS merchant_rules (
       merchant_key TEXT PRIMARY KEY,
@@ -88,6 +89,9 @@ export async function initDatabase(): Promise<void> {
   try {
     await db.execAsync("ALTER TABLE settings ADD COLUMN gesture_type TEXT NOT NULL DEFAULT 'overlay';");
   } catch {}
+  try {
+    await db.execAsync('ALTER TABLE settings ADD COLUMN profile_done INTEGER NOT NULL DEFAULT 0;');
+  } catch {}
 
   const existingSettings = await db.getFirstAsync<{ id: number }>(
     'SELECT id FROM settings WHERE id = 1'
@@ -107,39 +111,6 @@ export async function initDatabase(): Promise<void> {
       await db.runAsync(
         'INSERT INTO categories (name, emoji, color, monthly_budget, is_custom) VALUES (?, ?, ?, ?, 0)',
         [c.name, c.emoji, c.color, c.monthlyBudget]
-      );
-    }
-
-    // Seed sample transactions for current month so dashboard & charts look rich immediately
-    const now = new Date();
-    const todayStr = formatDate(now);
-    const yest = new Date(now);
-    yest.setDate(now.getDate() - 1);
-    const twoDaysAgo = new Date(now);
-    twoDaysAgo.setDate(now.getDate() - 2);
-    const fourDaysAgo = new Date(now);
-    fourDaysAgo.setDate(now.getDate() - 4);
-    const sixDaysAgo = new Date(now);
-    sixDaysAgo.setDate(now.getDate() - 6);
-
-    const samples: Array<[number, EntryType, number, PaymentMode, string, string]> = [
-      [65000, 'income', 1, 'UPI', 'Monthly Salary', formatDate(sixDaysAgo)],
-      [180, 'expense', 1, 'UPI', 'Morning Coffee', todayStr],
-      [120, 'expense', 2, 'Cash', 'Auto Rickshaw', todayStr],
-      [540, 'expense', 1, 'UPI', 'Lunch & Fruit', todayStr],
-      [1200, 'expense', 2, 'Card', 'Fuel Refill', formatDate(yest)],
-      [320, 'expense', 1, 'UPI', 'Lunch Bowl', formatDate(yest)],
-      [799, 'expense', 4, 'UPI', 'Wi-Fi Broadband', formatDate(twoDaysAgo)],
-      [1480, 'expense', 5, 'Card', 'Pharmacy', formatDate(fourDaysAgo)],
-      [2150, 'expense', 6, 'UPI', 'Weekly Groceries', formatDate(fourDaysAgo)],
-      [3200, 'expense', 3, 'Card', 'Sneakers', formatDate(sixDaysAgo)],
-      [2100, 'expense', 4, 'UPI', 'Electricity Bill', formatDate(sixDaysAgo)],
-    ];
-
-    for (const [amt, type, catId, mode, note, dt] of samples) {
-      await db.runAsync(
-        'INSERT INTO transactions (amount, type, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [amt, type, catId, mode, note, dt, new Date().toISOString()]
       );
     }
   }
@@ -236,6 +207,43 @@ export async function addTransaction(input: {
   );
 }
 
+export async function updateTransaction(
+  id: number,
+  data: {
+    amount: number;
+    type: EntryType;
+    categoryId: number;
+    paymentMode: PaymentMode;
+    note: string;
+  }
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'UPDATE transactions SET amount = ?, type = ?, category_id = ?, payment_mode = ?, note = ? WHERE id = ?',
+    [data.amount, data.type, data.categoryId, data.paymentMode, data.note.trim(), id]
+  );
+}
+
+export async function updateTransactionRemark(
+  id: number,
+  note: string,
+  categoryId?: number
+): Promise<void> {
+  const db = await getDb();
+  if (typeof categoryId === 'number') {
+    await db.runAsync('UPDATE transactions SET note = ?, category_id = ? WHERE id = ?', [
+      note.trim(),
+      categoryId,
+      id,
+    ]);
+  } else {
+    await db.runAsync('UPDATE transactions SET note = ? WHERE id = ?', [
+      note.trim(),
+      id,
+    ]);
+  }
+}
+
 export async function deleteTransaction(id: number): Promise<void> {
   const db = await getDb();
   await db.runAsync('DELETE FROM transactions WHERE id = ?', [id]);
@@ -255,6 +263,7 @@ export async function getSettings(): Promise<AppSettings> {
     currency: string;
     gesture_enabled?: number;
     gesture_type?: GestureType;
+    profile_done?: number;
   }>('SELECT * FROM settings WHERE id = 1');
 
   if (!row) {
@@ -265,6 +274,7 @@ export async function getSettings(): Promise<AppSettings> {
       currency: '₹',
       gestureEnabled: false,
       gestureType: 'overlay',
+      profileDone: false,
     };
   }
   return {
@@ -274,6 +284,7 @@ export async function getSettings(): Promise<AppSettings> {
     currency: row.currency,
     gestureEnabled: row.gesture_enabled === 1,
     gestureType: row.gesture_type ?? 'overlay',
+    profileDone: row.profile_done === 1 || row.gesture_enabled === 1,
   };
 }
 
@@ -282,7 +293,7 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
   const current = await getSettings();
   const next = { ...current, ...partial };
   await db.runAsync(
-    'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type) VALUES (1, ?, ?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done) VALUES (1, ?, ?, ?, ?, ?, ?, ?)',
     [
       next.themeMode,
       next.userName,
@@ -290,6 +301,7 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
       next.currency,
       next.gestureEnabled ? 1 : 0,
       next.gestureType,
+      next.profileDone ? 1 : 0,
     ]
   );
 }
@@ -369,7 +381,8 @@ export async function addPendingTransaction(input: {
 
 export async function approvePendingTransaction(
   pendingId: number,
-  categoryId: number
+  categoryId: number,
+  customNote?: string
 ): Promise<void> {
   const db = await getDb();
   const row = await db.getFirstAsync<{
@@ -383,12 +396,13 @@ export async function approvePendingTransaction(
   ]);
   if (!row) return;
 
+  const finalNote = (customNote ?? row.note ?? '').trim() || 'Auto-logged';
   await addTransaction({
     amount: row.amount,
     type: 'expense',
     categoryId,
     paymentMode: row.payment_mode,
-    note: row.note || 'Auto-logged',
+    note: finalNote,
     date: row.date,
   });
   if (row.note) {
@@ -400,4 +414,118 @@ export async function approvePendingTransaction(
 export async function dismissPendingTransaction(pendingId: number): Promise<void> {
   const db = await getDb();
   await db.runAsync('DELETE FROM pending_transactions WHERE id = ?', [pendingId]);
+}
+
+export interface TrackerBackupPayload {
+  version: number;
+  exportedAt: string;
+  settings: AppSettings;
+  categories: Category[];
+  transactions: Transaction[];
+  pendingTransactions: PendingTransaction[];
+  merchantRules: Array<[string, number]>;
+}
+
+export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
+  const [settings, categories, transactions, pendingTransactions, rulesMap] =
+    await Promise.all([
+      getSettings(),
+      getCategories(),
+      getTransactions(),
+      getPendingTransactions(),
+      getMerchantRules(),
+    ]);
+
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    settings,
+    categories,
+    transactions,
+    pendingTransactions,
+    merchantRules: Array.from(rulesMap.entries()),
+  };
+}
+
+export async function restoreBackupSnapshot(
+  payload: TrackerBackupPayload
+): Promise<void> {
+  if (!payload || !Array.isArray(payload.categories) || !Array.isArray(payload.transactions)) {
+    throw new Error('Invalid backup file format.');
+  }
+
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM transactions');
+    await db.runAsync('DELETE FROM pending_transactions');
+    await db.runAsync('DELETE FROM merchant_rules');
+    await db.runAsync('DELETE FROM categories');
+
+    for (const c of payload.categories) {
+      await db.runAsync(
+        'INSERT INTO categories (id, name, emoji, color, monthly_budget, is_custom) VALUES (?, ?, ?, ?, ?, ?)',
+        [c.id, c.name, c.emoji, c.color, c.monthlyBudget ?? 0, c.isCustom ? 1 : 0]
+      );
+    }
+
+    for (const t of payload.transactions) {
+      await db.runAsync(
+        'INSERT INTO transactions (id, amount, type, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          t.id,
+          t.amount,
+          t.type,
+          t.categoryId,
+          t.paymentMode || 'UPI',
+          t.note || '',
+          t.date,
+          t.createdAt || new Date().toISOString(),
+        ]
+      );
+    }
+
+    if (Array.isArray(payload.pendingTransactions)) {
+      for (const p of payload.pendingTransactions) {
+        await db.runAsync(
+          'INSERT INTO pending_transactions (id, amount, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [
+            p.id,
+            p.amount,
+            p.paymentMode || 'UPI',
+            p.note || '',
+            p.merchantHint || '',
+            p.date,
+            p.createdAt || new Date().toISOString(),
+          ]
+        );
+      }
+    }
+
+    if (Array.isArray(payload.merchantRules)) {
+      for (const [key, catId] of payload.merchantRules) {
+        if (typeof key === 'string' && typeof catId === 'number') {
+          await db.runAsync(
+            'INSERT OR REPLACE INTO merchant_rules (merchant_key, category_id) VALUES (?, ?)',
+            [key, catId]
+          );
+        }
+      }
+    }
+
+    if (payload.settings) {
+      const s = payload.settings;
+      await db.runAsync(
+        'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done) VALUES (1, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          s.themeMode || 'light',
+          s.userName || 'Aryan',
+          s.monthlyBudget || 30000,
+          s.currency || '₹',
+          1,
+          s.gestureType || 'all',
+          1,
+        ]
+      );
+    }
+  });
 }

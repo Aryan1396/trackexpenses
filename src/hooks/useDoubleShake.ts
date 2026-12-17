@@ -7,11 +7,11 @@ interface UseDoubleShakeOptions {
   onDoubleShake: () => void;
 }
 
-// Resting gravity is ~1.0g. Require two intentional firm shakes, ignoring normal movement/rebound.
-const SHAKE_DELTA_G = 1.3;
-const MIN_GAP_BETWEEN_SHAKES_MS = 320;
-const DOUBLE_SHAKE_WINDOW_MS = 1400;
-const COOLDOWN_AFTER_TRIGGER_MS = 2000;
+// Resting gravity is ~1.0g. Require two strong intentional shakes, ignoring normal movement/rebound.
+const SHAKE_DELTA_G = 1.85;
+const MIN_GAP_BETWEEN_SHAKES_MS = 350;
+const DOUBLE_SHAKE_WINDOW_MS = 1300;
+const COOLDOWN_AFTER_TRIGGER_MS = 2500;
 
 export function useDoubleShake({
   enabled,

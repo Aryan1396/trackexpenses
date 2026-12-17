@@ -23,6 +23,7 @@ interface TackerGestureNative {
   openNotificationListenerSettings(): Promise<boolean>;
   setAutoTrackEnabled(enabled: boolean): Promise<boolean>;
   getAutoTrackEnabled(): Promise<boolean>;
+  syncPendingCount(count: number): Promise<boolean>;
 }
 
 const nativeModule: TackerGestureNative | undefined = NativeModules.TackerGesture;
@@ -186,5 +187,14 @@ export async function requestSmsPermissions(): Promise<boolean> {
     );
   } catch {
     return false;
+  }
+}
+
+export async function syncPendingCount(count: number): Promise<void> {
+  if (Platform.OS !== 'android' || !nativeModule?.syncPendingCount) return;
+  try {
+    await nativeModule.syncPendingCount(count);
+  } catch {
+    // ignore
   }
 }

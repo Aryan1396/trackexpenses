@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Pressable,
   StyleSheet,
@@ -11,6 +12,15 @@ import { AppSettings, GestureType } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency } from '../utils/format';
+import {
+  backupToGoogleDrive,
+  getSignedInGoogleUser,
+  GoogleDriveUser,
+  hasExistingDriveBackup,
+  restoreFromGoogleDrive,
+  signInGoogleDrive,
+  signOutGoogleDrive,
+} from '../services/googleDriveBackup';
 
 interface SettingsScreenProps {
   theme: ThemePalette;
@@ -18,6 +28,7 @@ interface SettingsScreenProps {
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   onOpenShortcutPopup?: () => void;
   onClearTransactions: () => Promise<void>;
+  onRefreshData: () => Promise<void>;
 }
 
 export function SettingsScreen({
@@ -25,9 +36,17 @@ export function SettingsScreen({
   settings,
   onUpdateSettings,
   onClearTransactions,
+  onRefreshData,
 }: SettingsScreenProps) {
   const [nameInput, setNameInput] = useState(settings.userName);
   const [budgetInput, setBudgetInput] = useState(String(settings.monthlyBudget));
+  const [driveUser, setDriveUser] = useState<GoogleDriveUser | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [lastBackup, setLastBackup] = useState<string>('');
+
+  useEffect(() => {
+    getSignedInGoogleUser().then((u) => setDriveUser(u));
+  }, []);
 
   const parsedBudget = parseInt(budgetInput, 10) || 0;
   const hasProfileChanges =
@@ -81,7 +100,6 @@ export function SettingsScreen({
             [
               { id: 'all', label: '✨ All Global' },
               { id: 'shake', label: '📳 Double Shake' },
-              { id: 'volume', label: '🔉 Vol-Down x2' },
               { id: 'overlay', label: '🫧 Floating ₹' },
             ] as Array<{ id: GestureType; label: string }>
           ).map((g) => {
@@ -167,6 +185,191 @@ export function SettingsScreen({
               Save Preferences
             </Text>
           </Pressable>
+        )}
+      </View>
+
+      {/* Google Drive Cloud Backup */}
+      <View
+        style={[
+          styles.formCard,
+          { backgroundColor: theme.bgCard, borderColor: theme.border },
+        ]}
+      >
+        <View style={styles.infoRow}>
+          <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>
+            ☁️ Google Drive Backup
+          </Text>
+          {driveBusy ? (
+            <ActivityIndicator size="small" color={theme.mainComp} />
+          ) : (
+            <Text
+              style={[
+                styles.badge,
+                { color: driveUser ? theme.income : theme.textSecondary },
+              ]}
+            >
+              {driveUser ? 'Connected' : 'Not Connected'}
+            </Text>
+          )}
+        </View>
+        <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+          {driveUser
+            ? `Signed in as ${driveUser.email}${
+                lastBackup ? ` • Last backup: ${new Date(lastBackup).toLocaleTimeString()}` : ''
+              }`
+            : 'Back up your expenses & categories to your personal Google Drive.'}
+        </Text>
+
+        {!driveUser ? (
+          <Pressable
+            disabled={driveBusy}
+            onPress={async () => {
+              setDriveBusy(true);
+              try {
+                const user = await signInGoogleDrive();
+                setDriveUser(user);
+                const existing = await hasExistingDriveBackup();
+                if (existing.exists) {
+                  Alert.alert(
+                    'Existing Backup Found',
+                    `Found a previous backup on ${user.email}. Restore it now?`,
+                    [
+                      {
+                        text: 'Keep Current & Back Up',
+                        onPress: async () => {
+                          setDriveBusy(true);
+                          try {
+                            const res = await backupToGoogleDrive();
+                            setLastBackup(res.modifiedTime);
+                            Alert.alert('Backed Up', `Saved to ${user.email}`);
+                          } catch (e: any) {
+                            Alert.alert('Backup Failed', e?.message || 'Error');
+                          } finally {
+                            setDriveBusy(false);
+                          }
+                        },
+                      },
+                      {
+                        text: 'Restore Backup',
+                        onPress: async () => {
+                          setDriveBusy(true);
+                          try {
+                            const res = await restoreFromGoogleDrive();
+                            await onRefreshData();
+                            Alert.alert(
+                              'Restored',
+                              `Restored ${res.txnCount} transaction(s) from ${user.email}.`
+                            );
+                          } catch (e: any) {
+                            Alert.alert('Restore Failed', e?.message || 'Error');
+                          } finally {
+                            setDriveBusy(false);
+                          }
+                        },
+                      },
+                    ]
+                  );
+                } else {
+                  const res = await backupToGoogleDrive();
+                  setLastBackup(res.modifiedTime);
+                  Alert.alert('Connected & Backed Up', `Saved to ${user.email}`);
+                }
+              } catch (err: any) {
+                Alert.alert('Google Drive', err?.message || 'Sign-in failed.');
+              } finally {
+                setDriveBusy(false);
+              }
+            }}
+            style={[styles.saveBtn, { backgroundColor: theme.mainComp }]}
+          >
+            <Text style={[styles.saveText, { color: theme.mainCompText }]}>
+              Connect Google Drive
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={styles.gestureGrid}>
+            <Pressable
+              disabled={driveBusy}
+              onPress={async () => {
+                setDriveBusy(true);
+                try {
+                  const res = await backupToGoogleDrive();
+                  setLastBackup(res.modifiedTime);
+                  Alert.alert('Backup Complete', 'All data saved to Google Drive.');
+                } catch (err: any) {
+                  Alert.alert('Backup Failed', err?.message || 'Check internet connection.');
+                } finally {
+                  setDriveBusy(false);
+                }
+              }}
+              style={[
+                styles.gestureChip,
+                { backgroundColor: theme.mainComp, borderColor: theme.mainComp },
+              ]}
+            >
+              <Text style={[styles.gestureChipText, { color: theme.mainCompText }]}>
+                ☁️ Back Up Now
+              </Text>
+            </Pressable>
+
+            <Pressable
+              disabled={driveBusy}
+              onPress={() => {
+                Alert.alert(
+                  'Restore from Google Drive?',
+                  'This will replace your current local data with your latest Google Drive backup.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Restore',
+                      onPress: async () => {
+                        setDriveBusy(true);
+                        try {
+                          const res = await restoreFromGoogleDrive();
+                          await onRefreshData();
+                          Alert.alert(
+                            'Restored',
+                            `Restored ${res.txnCount} transaction(s) from Google Drive.`
+                          );
+                        } catch (err: any) {
+                          Alert.alert(
+                            'Restore Failed',
+                            err?.message || 'Could not restore backup.'
+                          );
+                        } finally {
+                          setDriveBusy(false);
+                        }
+                      },
+                    },
+                  ]
+                );
+              }}
+              style={[
+                styles.gestureChip,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.gestureChipText, { color: theme.textPrimary }]}>
+                ⬇️ Restore
+              </Text>
+            </Pressable>
+
+            <Pressable
+              disabled={driveBusy}
+              onPress={async () => {
+                await signOutGoogleDrive();
+                setDriveUser(null);
+              }}
+              style={[
+                styles.gestureChip,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.gestureChipText, { color: theme.expense }]}>
+                Disconnect
+              </Text>
+            </Pressable>
+          </View>
         )}
       </View>
 

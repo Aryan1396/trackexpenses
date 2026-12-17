@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Animated,
   AppState,
   KeyboardAvoidingView,
@@ -16,6 +18,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
+import { PaymentHeroAnimation } from '../components/PaymentHeroAnimation';
 import { GestureType } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
@@ -23,17 +27,30 @@ import { sanitizeAmountInput } from '../utils/format';
 import {
   canDrawOverlays,
   hasSmsPermissions,
-  isAccessibilityEnabled,
   isNotificationListenerEnabled,
-  openAccessibilitySettings,
   openNotificationListenerSettings,
   requestSmsPermissions,
 } from '../native/tackerGesture';
+import {
+  getSignedInGoogleUser,
+  GoogleDriveUser,
+  hasExistingDriveBackup,
+  restoreFromGoogleDrive,
+  signInGoogleDrive,
+} from '../services/googleDriveBackup';
 
 interface GestureGateScreenProps {
   theme: ThemePalette;
   initialName: string;
   initialBudget: number;
+  initialGestureType?: GestureType;
+  profileDone?: boolean;
+  onSaveProfile?: (data: {
+    userName: string;
+    monthlyBudget: number;
+    gestureType: GestureType;
+  }) => Promise<void>;
+  onRestoredFromDrive?: () => Promise<void>;
   onComplete: (data: {
     userName: string;
     monthlyBudget: number;
@@ -51,23 +68,16 @@ const GESTURE_OPTIONS: Array<{
   {
     id: 'all',
     title: 'All Global Gestures (Recommended)',
-    desc: 'Double Shake + Volume Down Double-Click + Floating ₹ Bubble from anywhere.',
+    desc: 'Double Shake + Floating ₹ Bubble from Home Screen or any app.',
     badge: 'Best',
     icon: 'sparkles-outline',
   },
   {
     id: 'shake',
     title: 'Double Shake (Global)',
-    desc: 'Shake twice from Home Screen or any app to pop open Quick Add.',
+    desc: 'Shake firmly twice from Home Screen or any app to pop open Quick Add.',
     badge: 'Motion',
     icon: 'phone-portrait-outline',
-  },
-  {
-    id: 'volume',
-    title: 'Volume Down Double-Click',
-    desc: 'Press Volume Down twice from anywhere to open Quick Add.',
-    badge: 'Button',
-    icon: 'volume-medium-outline',
   },
   {
     id: 'overlay',
@@ -78,7 +88,7 @@ const GESTURE_OPTIONS: Array<{
   },
 ];
 
-type PermissionKey = 'overlay' | 'accessibility' | 'sms' | 'notification';
+type PermissionKey = 'overlay' | 'sms' | 'notification';
 
 const PERMISSION_STEPS: Array<{
   key: PermissionKey;
@@ -91,12 +101,6 @@ const PERMISSION_STEPS: Array<{
     title: 'Display Over Other Apps',
     desc: 'Allows the Quick-Add popup to appear on top of your Home Screen or any app.',
     icon: 'layers-outline',
-  },
-  {
-    key: 'accessibility',
-    title: 'Global Gesture Service',
-    desc: 'Turn on "Tracker Global Gesture" so Double Shake & Volume shortcuts work from anywhere.',
-    icon: 'hand-left-outline',
   },
   {
     key: 'sms',
@@ -116,34 +120,48 @@ export function GestureGateScreen({
   theme,
   initialName,
   initialBudget,
+  initialGestureType = 'all',
+  profileDone = false,
+  onSaveProfile,
+  onRestoredFromDrive,
   onComplete,
 }: GestureGateScreenProps) {
   const insets = useSafeAreaInsets();
   const [userName, setUserName] = useState(initialName || 'Aryan');
   const [budgetText, setBudgetText] = useState(String(initialBudget || 30000));
-  const [selected, setSelected] = useState<GestureType>('all');
+  const [selected, setSelected] = useState<GestureType>(initialGestureType || 'all');
+  const [driveUser, setDriveUser] = useState<GoogleDriveUser | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
 
-  // step 0 = profile & gesture, steps 1..4 = compact permission modal popup
-  const [step, setStep] = useState(0);
+  // stage: 'google' (Continue with Google) -> 'profile' (only if new user) -> 'gesture' (Gesture + Permission popups)
+  const [stage, setStage] = useState<'google' | 'profile' | 'gesture'>(
+    profileDone ? 'gesture' : 'google'
+  );
+  const [permStep, setPermStep] = useState(0);
   const [deniedMsg, setDeniedMsg] = useState('');
   const [permStatus, setPermStatus] = useState<Record<PermissionKey, boolean>>({
     overlay: false,
-    accessibility: false,
     sms: false,
     notification: false,
   });
 
-  // Keep local name/budget synced if DB settings load after mount
+  const completedRef = useRef(false);
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const slideAnim = useRef(new Animated.Value(18)).current;
+
+  useEffect(() => {
+    getSignedInGoogleUser().then((u) => setDriveUser(u));
+  }, []);
+
   useEffect(() => {
     if (initialName) setUserName(initialName);
   }, [initialName]);
   useEffect(() => {
     if (initialBudget > 0) setBudgetText(String(initialBudget));
   }, [initialBudget]);
-
-  const completedRef = useRef(false);
-  const fadeAnim = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(18)).current;
+  useEffect(() => {
+    if (initialGestureType) setSelected(initialGestureType);
+  }, [initialGestureType]);
 
   const finishSetup = useCallback(async () => {
     if (completedRef.current) return;
@@ -156,28 +174,27 @@ export function GestureGateScreen({
   }, [onComplete, userName, budgetText, selected]);
 
   const checkPermissions = useCallback(async () => {
-    const [overlay, accessibility, sms, notification] = await Promise.all([
+    const [overlay, sms, notification] = await Promise.all([
       canDrawOverlays(),
-      isAccessibilityEnabled(),
       hasSmsPermissions(),
       isNotificationListenerEnabled(),
     ]);
-    const next = { overlay, accessibility, sms, notification };
+    const next = { overlay, sms, notification };
     setPermStatus(next);
 
-    if (step >= 1) {
-      const currentPerm = PERMISSION_STEPS[step - 1];
+    if (permStep >= 1) {
+      const currentPerm = PERMISSION_STEPS[permStep - 1];
       if (currentPerm && next[currentPerm.key]) {
         setDeniedMsg('');
         const firstUnresolved = PERMISSION_STEPS.findIndex((p) => !next[p.key]);
         if (firstUnresolved === -1) {
           finishSetup();
         } else {
-          setStep(firstUnresolved + 1);
+          setPermStep(firstUnresolved + 1);
         }
       }
     }
-  }, [step, finishSetup]);
+  }, [permStep, finishSetup]);
 
   useEffect(() => {
     checkPermissions();
@@ -193,7 +210,7 @@ export function GestureGateScreen({
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 320,
+        duration: 300,
         useNativeDriver: true,
       }),
       Animated.spring(slideAnim, {
@@ -205,8 +222,34 @@ export function GestureGateScreen({
     ]).start();
   }, [fadeAnim, slideAnim]);
 
+  const handleGoogleDriveAuth = async () => {
+    setDriveBusy(true);
+    try {
+      const user = await signInGoogleDrive();
+      setDriveUser(user);
+      const existing = await hasExistingDriveBackup();
+      if (existing.exists) {
+        const restored = await restoreFromGoogleDrive();
+        if (onRestoredFromDrive) await onRestoredFromDrive();
+        Alert.alert(
+          'Welcome Back!',
+          `Restored ${restored.txnCount} transaction(s) from ${user.email}.`
+        );
+        setStage('gesture');
+      } else {
+        const first = user.name?.split(' ')[0]?.trim();
+        if (first) setUserName(first);
+        setStage('profile');
+      }
+    } catch (err: any) {
+      Alert.alert('Google Sign-In', err?.message || 'Sign-in failed.');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
   const handleAllowCurrent = async () => {
-    const current = PERMISSION_STEPS[step - 1];
+    const current = PERMISSION_STEPS[permStep - 1];
     if (!current) return;
     setDeniedMsg('');
 
@@ -223,11 +266,6 @@ export function GestureGateScreen({
         } catch {}
       }
       await Linking.openSettings();
-      return;
-    }
-
-    if (current.key === 'accessibility') {
-      await openAccessibilitySettings();
       return;
     }
 
@@ -255,7 +293,7 @@ export function GestureGateScreen({
     );
   };
 
-  const currentPerm = step >= 1 ? PERMISSION_STEPS[step - 1] : null;
+  const currentPerm = permStep >= 1 ? PERMISSION_STEPS[permStep - 1] : null;
   const currentGranted = currentPerm ? permStatus[currentPerm.key] : false;
 
   return (
@@ -264,9 +302,10 @@ export function GestureGateScreen({
       style={[
         styles.root,
         {
-          backgroundColor: theme.bgCanvas,
-          paddingTop: insets.top + 14,
-          paddingBottom: Math.max(insets.bottom, 18),
+          backgroundColor: stage === 'google' ? theme.bgCard : theme.bgCanvas,
+          paddingHorizontal: stage === 'google' ? 0 : 18,
+          paddingTop: stage === 'google' ? 0 : insets.top + 16,
+          paddingBottom: stage === 'google' ? 0 : Math.max(insets.bottom, 18),
         },
       ]}
     >
@@ -277,157 +316,294 @@ export function GestureGateScreen({
           transform: [{ translateY: slideAnim }],
         }}
       >
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.scroll}
-        >
-          <View style={styles.heroWrap}>
-            <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
-              WELCOME TO TRACKER
-            </Text>
-            <Text style={[styles.title, { color: theme.textPrimary }]}>
-              Tell us your name &amp; monthly budget.
-            </Text>
-            <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-              100% offline. Next, we&apos;ll ask for the required permissions one by one.
-            </Text>
-          </View>
-
-          {/* Profile Card */}
-          <View
-            style={[
-              styles.profileCard,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
-            ]}
-          >
-            <View style={styles.field}>
-              <Text style={[styles.label, { color: theme.textSecondary }]}>
-                YOUR FIRST NAME
-              </Text>
-              <TextInput
-                value={userName}
-                onChangeText={setUserName}
-                placeholder="e.g. Aryan"
-                placeholderTextColor={theme.textSecondary}
-                style={[
-                  styles.bigInput,
-                  {
-                    backgroundColor: theme.bgSubtle,
-                    borderColor: theme.border,
-                    color: theme.textPrimary,
-                  },
-                ]}
-              />
+        {stage === 'google' ? (
+          <View style={[styles.googleHeroRoot, { backgroundColor: theme.bgCard }]}>
+            <View style={{ backgroundColor: theme.mainComp, paddingTop: insets.top }}>
+              <PaymentHeroAnimation theme={theme} />
             </View>
 
-            <View style={styles.field}>
-              <Text style={[styles.label, { color: theme.textSecondary }]}>
-                MONTHLY BUDGET (₹ INR)
-              </Text>
-              <TextInput
-                value={budgetText}
-                onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
-                keyboardType="numeric"
-                placeholder="30000"
-                placeholderTextColor={theme.textSecondary}
-                style={[
-                  styles.bigInput,
-                  {
-                    backgroundColor: theme.bgSubtle,
-                    borderColor: theme.border,
-                    color: theme.textPrimary,
-                  },
-                ]}
-              />
-              <View style={styles.presetRow}>
-                {[15000, 30000, 50000].map((preset) => (
-                  <Pressable
-                    key={preset}
-                    onPress={() => setBudgetText(String(preset))}
-                    style={[
-                      styles.presetBtn,
-                      {
-                        backgroundColor: theme.bgSubtle,
-                        borderColor: theme.border,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.presetText, { color: theme.textPrimary }]}>
-                      ₹{preset / 1000}k
-                    </Text>
-                  </Pressable>
-                ))}
+            <View
+              style={[
+                styles.googleSheetBody,
+                {
+                  backgroundColor: theme.bgCard,
+                  paddingBottom: Math.max(insets.bottom, 22),
+                },
+              ]}
+            >
+              <View style={styles.welcomeHeader}>
+                <Text style={[styles.welcomeHeading, { color: theme.textPrimary }]}>
+                  Welcome to{' '}
+                  <Text style={[styles.welcomeBrand, { color: theme.mainComp }]}>
+                    Tracker
+                  </Text>
+                </Text>
+                <Text style={[styles.welcomeSub, { color: theme.textSecondary }]}>
+                  Smart expense tracking with instant Google Drive backup &amp; restore.
+                </Text>
               </View>
-            </View>
-          </View>
 
-          {/* Choose Global Gesture */}
-          <Text style={[styles.sectionLabel, { color: theme.textSecondary }]}>
-            PREFERRED QUICK GESTURE
-          </Text>
-          <View style={styles.options}>
-            {GESTURE_OPTIONS.map((opt) => {
-              const active = selected === opt.id;
-              return (
+              <View style={styles.googleActions}>
                 <Pressable
-                  key={opt.id}
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    setSelected(opt.id);
-                  }}
+                  disabled={driveBusy}
+                  onPress={handleGoogleDriveAuth}
                   style={[
-                    styles.optionCard,
+                    styles.googlePillBtn,
                     {
-                      backgroundColor: theme.bgCard,
-                      borderColor: active ? theme.mainComp : theme.border,
-                      borderWidth: active ? 2 : 1,
+                      backgroundColor: theme.bgSubtle,
+                      borderColor: theme.border,
                     },
                   ]}
                 >
-                  <View style={[styles.iconBox, { backgroundColor: theme.bgSubtle }]}>
-                    <Ionicons name={opt.icon} size={18} color={theme.mainComp} />
-                  </View>
-                  <View style={styles.optionText}>
-                    <View style={styles.optionTop}>
-                      <Text style={[styles.optionTitle, { color: theme.textPrimary }]}>
-                        {opt.title}
+                  {driveBusy ? (
+                    <ActivityIndicator size="small" color={theme.mainComp} />
+                  ) : (
+                    <>
+                      <View style={styles.googleBadgeCircle}>
+                        <Svg width={18} height={18} viewBox="0 0 24 24">
+                          <Path
+                            fill="#4285F4"
+                            d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"
+                          />
+                          <Path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                          />
+                          <Path
+                            fill="#FBBC05"
+                            d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                          />
+                          <Path
+                            fill="#EA4335"
+                            d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                          />
+                        </Svg>
+                      </View>
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.googlePillText, { color: theme.textPrimary }]}
+                      >
+                        {driveUser ? `Continue as ${driveUser.email}` : 'Continue with Google'}
                       </Text>
-                      <View style={[styles.badge, { backgroundColor: theme.bgSubtle }]}>
-                        <Text style={[styles.badgeText, { color: theme.mainComp }]}>
-                          {opt.badge}
+                      <View style={[styles.pillArrowWrap, { backgroundColor: theme.mainComp }]}>
+                        <Ionicons name="arrow-forward" size={14} color={theme.mainCompText} />
+                      </View>
+                    </>
+                  )}
+                </Pressable>
+
+                <View style={styles.orRow}>
+                  <View style={[styles.orLine, { backgroundColor: theme.border }]} />
+                  <Text style={[styles.orText, { color: theme.textSecondary }]}>OR</Text>
+                  <View style={[styles.orLine, { backgroundColor: theme.border }]} />
+                </View>
+
+                <Pressable
+                  onPress={() => setStage('profile')}
+                  style={[styles.offlinePillBtn, { borderColor: theme.border }]}
+                >
+                  <Text style={[styles.offlinePillText, { color: theme.textSecondary }]}>
+                    Use offline without Google
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        ) : stage === 'profile' ? (
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.authScroll}
+          >
+            <View style={styles.heroWrap}>
+              <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
+                NEW ACCOUNT
+              </Text>
+              <Text style={[styles.title, { color: theme.textPrimary }]}>
+                Set your name &amp; monthly budget.
+              </Text>
+              <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
+                {driveUser
+                  ? `Signed in as ${driveUser.email}`
+                  : 'Stored locally on your device.'}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.authCard,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>
+                  YOUR FIRST NAME
+                </Text>
+                <TextInput
+                  value={userName}
+                  onChangeText={setUserName}
+                  placeholder="e.g. Aryan"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.bigInput,
+                    {
+                      backgroundColor: theme.bgSubtle,
+                      borderColor: theme.border,
+                      color: theme.textPrimary,
+                    },
+                  ]}
+                />
+              </View>
+
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>
+                  MONTHLY BUDGET (₹ INR)
+                </Text>
+                <TextInput
+                  value={budgetText}
+                  onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
+                  keyboardType="numeric"
+                  placeholder="30000"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.bigInput,
+                    {
+                      backgroundColor: theme.bgSubtle,
+                      borderColor: theme.border,
+                      color: theme.textPrimary,
+                    },
+                  ]}
+                />
+                <View style={styles.presetRow}>
+                  {[15000, 30000, 50000].map((preset) => (
+                    <Pressable
+                      key={preset}
+                      onPress={() => setBudgetText(String(preset))}
+                      style={[
+                        styles.presetBtn,
+                        {
+                          backgroundColor: theme.bgSubtle,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.presetText, { color: theme.textPrimary }]}>
+                        ₹{preset / 1000}k
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+
+              <Pressable
+                onPress={async () => {
+                  if (onSaveProfile) {
+                    await onSaveProfile({
+                      userName: userName.trim() || 'Aryan',
+                      monthlyBudget: parseInt(budgetText, 10) || 30000,
+                      gestureType: selected,
+                    });
+                  }
+                  setStage('gesture');
+                }}
+                style={[styles.primaryBtn, { backgroundColor: theme.mainComp }]}
+              >
+                <Text style={[styles.primaryBtnText, { color: theme.mainCompText }]}>
+                  Continue →
+                </Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        ) : (
+          /* STAGE 2: Quick Gesture & Required Permissions */
+          <>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.scroll}
+            >
+              <View style={styles.heroWrap}>
+                <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
+                  ALMOST READY, {userName.trim() || 'FRIEND'}
+                </Text>
+                <Text style={[styles.title, { color: theme.textPrimary }]}>
+                  Choose your quick gesture.
+                </Text>
+                <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
+                  Pick how you want to pop open Quick Add from anywhere, then allow the required permissions.
+                </Text>
+              </View>
+
+              <View style={styles.options}>
+                {GESTURE_OPTIONS.map((opt) => {
+                  const active = selected === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        setSelected(opt.id);
+                      }}
+                      style={[
+                        styles.optionCard,
+                        {
+                          backgroundColor: theme.bgCard,
+                          borderColor: active ? theme.mainComp : theme.border,
+                          borderWidth: active ? 2 : 1,
+                        },
+                      ]}
+                    >
+                      <View style={[styles.iconBox, { backgroundColor: theme.bgSubtle }]}>
+                        <Ionicons name={opt.icon} size={18} color={theme.mainComp} />
+                      </View>
+                      <View style={styles.optionText}>
+                        <View style={styles.optionTop}>
+                          <Text style={[styles.optionTitle, { color: theme.textPrimary }]}>
+                            {opt.title}
+                          </Text>
+                          <View style={[styles.badge, { backgroundColor: theme.bgSubtle }]}>
+                            <Text style={[styles.badgeText, { color: theme.mainComp }]}>
+                              {opt.badge}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={[styles.optionDesc, { color: theme.textSecondary }]}>
+                          {opt.desc}
                         </Text>
                       </View>
-                    </View>
-                    <Text style={[styles.optionDesc, { color: theme.textSecondary }]}>
-                      {opt.desc}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
 
-        <View style={styles.footer}>
-          <Pressable
-            onPress={() => {
-              const firstUnresolved = PERMISSION_STEPS.findIndex(
-                (p) => !permStatus[p.key]
-              );
-              if (firstUnresolved === -1) {
-                finishSetup();
-              } else {
-                setDeniedMsg('');
-                setStep(firstUnresolved + 1);
-              }
-            }}
-            style={[styles.continueBtn, { backgroundColor: theme.mainComp }]}
-          >
-            <Text style={[styles.continueText, { color: theme.mainCompText }]}>
-              Continue →
-            </Text>
-          </Pressable>
-        </View>
+            <View style={styles.footer}>
+              <Pressable
+                onPress={async () => {
+                  if (onSaveProfile) {
+                    await onSaveProfile({
+                      userName: userName.trim() || 'Aryan',
+                      monthlyBudget: parseInt(budgetText, 10) || 30000,
+                      gestureType: selected,
+                    });
+                  }
+                  const firstUnresolved = PERMISSION_STEPS.findIndex(
+                    (p) => !permStatus[p.key]
+                  );
+                  if (firstUnresolved === -1) {
+                    finishSetup();
+                  } else {
+                    setDeniedMsg('');
+                    setPermStep(firstUnresolved + 1);
+                  }
+                }}
+                style={[styles.continueBtn, { backgroundColor: theme.mainComp }]}
+              >
+                <Text style={[styles.continueText, { color: theme.mainCompText }]}>
+                  Enable Permissions &amp; Start →
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        )}
       </Animated.View>
 
       {/* Compact Default-Style Permission Popup Dialog */}
@@ -445,7 +621,7 @@ export function GestureGateScreen({
             ]}
           >
             <Text style={[styles.permModalCount, { color: theme.textSecondary }]}>
-              PERMISSION {step} OF {PERMISSION_STEPS.length}
+              PERMISSION {permStep} OF {PERMISSION_STEPS.length}
             </Text>
             <View style={[styles.permIconCircle, { backgroundColor: theme.bgSubtle }]}>
               <Ionicons
@@ -515,42 +691,237 @@ export function GestureGateScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1, paddingHorizontal: 18 },
-  scroll: { paddingBottom: 24, gap: 12 },
-  heroWrap: { gap: 4, marginBottom: 4 },
-  eyebrow: { fontSize: 11, fontFamily: FONTS.bold, letterSpacing: 1.1 },
-  title: { fontSize: 26, fontFamily: FONTS.extraBold, letterSpacing: -0.5, lineHeight: 32 },
-  subtitle: { fontSize: 13, fontFamily: FONTS.medium, lineHeight: 19 },
-  profileCard: {
-    borderRadius: 24,
+  googleCenterWrap: {
+    flex: 1,
+    justifyContent: 'space-between',
+    paddingVertical: 16,
+  },
+  skipGoogleBtn: {
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  skipGoogleText: {
+    fontSize: 12,
+    fontFamily: FONTS.semiBold,
+  },
+  authScroll: {
+    paddingTop: 12,
+    paddingBottom: 28,
+    gap: 16,
+  },
+  brandHero: {
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  logoBox: {
+    width: 58,
+    height: 58,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  logoSymbol: {
+    fontSize: 26,
+    fontFamily: FONTS.extraBold,
+  },
+  brandHeading: {
+    fontSize: 28,
+    fontFamily: FONTS.extraBold,
+    letterSpacing: -0.6,
+  },
+  brandSub: {
+    fontSize: 13,
+    fontFamily: FONTS.medium,
+    textAlign: 'center',
+    lineHeight: 18,
+    paddingHorizontal: 16,
+  },
+  segmentedWrap: {
+    flexDirection: 'row',
+    borderRadius: 18,
     borderWidth: 1,
-    padding: 16,
+    padding: 4,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    borderRadius: 14,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  segmentText: {
+    fontSize: 13,
+    fontFamily: FONTS.extraBold,
+  },
+  authCard: {
+    borderRadius: 26,
+    borderWidth: 1,
+    padding: 18,
     gap: 14,
   },
+  cloudBadge: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+  },
+  cardTitle: {
+    fontSize: 18,
+    fontFamily: FONTS.extraBold,
+    textAlign: 'center',
+  },
+  cardSub: {
+    fontSize: 13,
+    fontFamily: FONTS.medium,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 999,
+    paddingVertical: 15,
+    marginTop: 2,
+  },
+  primaryBtnText: {
+    fontSize: 14,
+    fontFamily: FONTS.extraBold,
+  },
+  googleHeroRoot: {
+    flex: 1,
+    justifyContent: 'space-between',
+  },
+  googleSheetBody: {
+    flex: 1,
+    paddingHorizontal: 22,
+    paddingTop: 10,
+    justifyContent: 'space-between',
+  },
+  welcomeHeader: {
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  welcomeHeading: {
+    fontSize: 27,
+    fontFamily: FONTS.extraBold,
+    letterSpacing: -0.6,
+    textAlign: 'center',
+  },
+  welcomeBrand: {
+    fontFamily: FONTS.displayBold,
+    fontSize: 29,
+  },
+  welcomeSub: {
+    fontSize: 13.5,
+    fontFamily: FONTS.medium,
+    textAlign: 'center',
+    lineHeight: 20,
+    paddingHorizontal: 8,
+  },
+  googleActions: {
+    gap: 12,
+  },
+  googlePillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingVertical: 8,
+    paddingLeft: 10,
+    paddingRight: 8,
+    gap: 10,
+  },
+  googleBadgeCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  googlePillText: {
+    flex: 1,
+    fontSize: 14.5,
+    fontFamily: FONTS.extraBold,
+    textAlign: 'center',
+  },
+  pillArrowWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 8,
+  },
+  orLine: {
+    flex: 1,
+    height: 1,
+  },
+  orText: {
+    fontSize: 11,
+    fontFamily: FONTS.bold,
+    letterSpacing: 1,
+  },
+  offlinePillBtn: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offlinePillText: {
+    fontSize: 13.5,
+    fontFamily: FONTS.bold,
+  },
+  googleSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 14,
+  },
+  googleSecondaryText: {
+    fontSize: 14,
+    fontFamily: FONTS.extraBold,
+  },
+  scroll: { paddingBottom: 24, gap: 14 },
+  heroWrap: { gap: 4, marginBottom: 4 },
+  eyebrow: { fontSize: 11, fontFamily: FONTS.bold, letterSpacing: 1.1 },
+  title: { fontSize: 24, fontFamily: FONTS.extraBold, letterSpacing: -0.5, lineHeight: 30 },
+  subtitle: { fontSize: 13, fontFamily: FONTS.medium, lineHeight: 19 },
   field: { gap: 6 },
   label: { fontSize: 11, fontFamily: FONTS.bold, letterSpacing: 0.8 },
   bigInput: {
-    borderRadius: 16,
+    borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 13,
     fontSize: 16,
     fontFamily: FONTS.bold,
   },
   presetRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
   presetBtn: {
     flex: 1,
-    borderRadius: 12,
+    borderRadius: 999,
     borderWidth: 1,
-    paddingVertical: 8,
+    paddingVertical: 9,
     alignItems: 'center',
   },
   presetText: { fontSize: 12, fontFamily: FONTS.bold },
-  sectionLabel: {
-    fontSize: 11,
-    fontFamily: FONTS.extraBold,
-    letterSpacing: 0.9,
-    marginTop: 6,
-  },
   options: { gap: 10 },
   optionCard: {
     flexDirection: 'row',
@@ -644,19 +1015,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: FONTS.bold,
     lineHeight: 17,
-  },
-  twoBtnRow: {
-    flexDirection: 'row',
-    gap: 12,
-  },
-  halfBtn: {
-    flex: 1,
-    borderRadius: 18,
-    paddingVertical: 16,
-    alignItems: 'center',
-  },
-  halfBtnText: {
-    fontSize: 15,
-    fontFamily: FONTS.extraBold,
   },
 });

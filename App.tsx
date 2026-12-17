@@ -39,6 +39,7 @@ import {
   initDatabase,
   saveMerchantRule,
   updateSettings,
+  updateTransaction,
 } from './src/db/database';
 import { resolveAutoCategoryMatch } from './src/utils/categoryMatcher';
 import { DARK_THEME, LIGHT_THEME } from './src/theme/colors';
@@ -49,15 +50,19 @@ import {
   consumePendingQuickTransactions,
   startNativeGestureService,
   syncOverlayConfig,
+  syncPendingCount,
 } from './src/native/tackerGesture';
+import { autoBackupIfSignedIn } from './src/services/googleDriveBackup';
 import { GestureGateScreen } from './src/screens/GestureGateScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { CalendarScreen } from './src/screens/CalendarScreen';
+import { PendingScreen } from './src/screens/PendingScreen';
 import { AnalyticsScreen } from './src/screens/AnalyticsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { QuickAddModal } from './src/components/QuickAddModal';
 import { NewCategoryModal } from './src/components/NewCategoryModal';
 import { ShortcutPopupModal } from './src/components/ShortcutPopupModal';
+import { EditRemarkModal } from './src/components/EditRemarkModal';
 
 function TackerAppContent() {
   const insets = useSafeAreaInsets();
@@ -90,6 +95,7 @@ function TackerAppContent() {
   const [addInitialType, setAddInitialType] = useState<EntryType>('expense');
   const [newCatVisible, setNewCatVisible] = useState(false);
   const [shortcutVisible, setShortcutVisible] = useState(false);
+  const [editingTxn, setEditingTxn] = useState<Transaction | null>(null);
 
   const scrollY = useRef(new Animated.Value(0)).current;
   const scrollViewRef = useRef<any>(null);
@@ -185,6 +191,7 @@ function TackerAppContent() {
     setPendingTransactions(pendings);
     setSettings(cfg);
     syncOverlayConfig(cfg.themeMode === 'dark', cats);
+    syncPendingCount(pendings.length);
   }, []);
 
   useEffect(() => {
@@ -197,6 +204,8 @@ function TackerAppContent() {
         const initialUrl = await Linking.getInitialURL();
         if (initialUrl && initialUrl.includes('quick-log')) {
           setShortcutVisible(true);
+        } else if (initialUrl && initialUrl.includes('pending')) {
+          setActiveTab('pending');
         }
       } catch {
         // Ensure app never stays stuck on loading spinner
@@ -208,6 +217,8 @@ function TackerAppContent() {
     const sub = Linking.addEventListener('url', (event) => {
       if (event.url.includes('quick-log')) {
         setShortcutVisible(true);
+      } else if (event.url.includes('pending')) {
+        setActiveTab('pending');
       }
     });
     const appSub = AppState.addEventListener('change', (nextState) => {
@@ -299,12 +310,24 @@ function TackerAppContent() {
           theme={theme}
           initialName={settings.userName}
           initialBudget={settings.monthlyBudget}
+          initialGestureType={settings.gestureType}
+          profileDone={settings.profileDone}
+          onSaveProfile={async (data) => {
+            await handleUpdateSettings({
+              userName: data.userName,
+              monthlyBudget: data.monthlyBudget,
+              gestureType: data.gestureType,
+              profileDone: true,
+            });
+          }}
+          onRestoredFromDrive={refreshData}
           onComplete={async (data) => {
             await handleUpdateSettings({
               userName: data.userName,
               monthlyBudget: data.monthlyBudget,
               gestureEnabled: true,
               gestureType: data.gestureType,
+              profileDone: true,
             });
           }}
         />
@@ -356,19 +379,10 @@ function TackerAppContent() {
               monthlyBudget={settings.monthlyBudget}
               categories={categories}
               transactions={transactions}
-              pendingTransactions={pendingTransactions}
               scrollY={scrollY}
               onOpenAnalytics={() => switchTab('analytics')}
+              onEditTransaction={setEditingTxn}
               onDeleteTransaction={confirmDeleteTransaction}
-              onApprovePending={async (pendingId, categoryId) => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                await approvePendingTransaction(pendingId, categoryId);
-                await refreshData();
-              }}
-              onDismissPending={async (pendingId) => {
-                await dismissPendingTransaction(pendingId);
-                await refreshData();
-              }}
               onAddIncome={() => {
                 setAddInitialType('income');
                 setAddVisible(true);
@@ -391,9 +405,31 @@ function TackerAppContent() {
               <CalendarScreen
                 theme={theme}
                 currency={settings.currency}
+                monthlyBudget={settings.monthlyBudget}
                 categories={categories}
                 transactions={transactions}
+                onEditTransaction={setEditingTxn}
                 onDeleteTransaction={confirmDeleteTransaction}
+              />
+            </View>
+          )}
+
+          {activeTab === 'pending' && (
+            <View style={styles.paddedScreen}>
+              <PendingScreen
+                theme={theme}
+                currency={settings.currency}
+                categories={categories}
+                pendingTransactions={pendingTransactions}
+                onApprovePending={async (pendingId, categoryId, remark) => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  await approvePendingTransaction(pendingId, categoryId, remark);
+                  await refreshData();
+                }}
+                onDismissPending={async (pendingId) => {
+                  await dismissPendingTransaction(pendingId);
+                  await refreshData();
+                }}
               />
             </View>
           )}
@@ -417,9 +453,11 @@ function TackerAppContent() {
                 settings={settings}
                 onUpdateSettings={handleUpdateSettings}
                 onOpenShortcutPopup={() => setShortcutVisible(true)}
+                onRefreshData={refreshData}
                 onClearTransactions={async () => {
                   await clearAllTransactions();
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
               />
             </View>
@@ -470,6 +508,8 @@ function TackerAppContent() {
                 <Text style={[styles.brandSub, { color: theme.textSecondary }]}>
                   {activeTab === 'calendar'
                     ? 'Calendar'
+                    : activeTab === 'pending'
+                    ? 'Pending'
                     : activeTab === 'analytics'
                     ? 'Category'
                     : 'Settings'}
@@ -479,6 +519,27 @@ function TackerAppContent() {
           </View>
 
           <View style={styles.headerActions}>
+            <Pressable
+              onPress={() => switchTab('settings')}
+              style={[
+                styles.iconBtn,
+                {
+                  backgroundColor:
+                    activeTab === 'settings' ? theme.mainComp : theme.bgCard,
+                  borderColor:
+                    activeTab === 'settings' ? theme.mainComp : theme.border,
+                },
+              ]}
+            >
+              <Ionicons
+                name={activeTab === 'settings' ? 'settings' : 'settings-outline'}
+                size={15}
+                color={
+                  activeTab === 'settings' ? theme.mainCompText : theme.mainComp
+                }
+              />
+            </Pressable>
+
             <Pressable
               onPress={toggleTheme}
               style={[
@@ -491,16 +552,6 @@ function TackerAppContent() {
                 size={15}
                 color={theme.mainComp}
               />
-            </Pressable>
-
-            <Pressable
-              onPress={() => setShortcutVisible(true)}
-              style={[styles.quickPill, { backgroundColor: theme.mainComp }]}
-            >
-              <Ionicons name="flash" size={13} color={theme.mainCompText} />
-              <Text style={[styles.quickPillText, { color: theme.mainCompText }]}>
-                Quick
-              </Text>
             </Pressable>
           </View>
         </View>
@@ -616,6 +667,41 @@ function TackerAppContent() {
         </Animated.View>
 
         <Pressable
+          onPress={() => switchTab('pending')}
+          style={[
+            styles.navItem,
+            activeTab === 'pending' && { backgroundColor: `${theme.mainComp}18` },
+          ]}
+        >
+          <View>
+            <Ionicons
+              name={activeTab === 'pending' ? 'time' : 'time-outline'}
+              size={17}
+              color={activeTab === 'pending' ? theme.mainComp : theme.textSecondary}
+            />
+            {pendingTransactions.length > 0 && (
+              <View style={[styles.badgeDot, { backgroundColor: theme.expense }]}>
+                <Text style={styles.badgeDotText}>
+                  {pendingTransactions.length > 9 ? '9+' : pendingTransactions.length}
+                </Text>
+              </View>
+            )}
+          </View>
+          <Text
+            style={[
+              styles.navLabel,
+              {
+                color: activeTab === 'pending' ? theme.mainComp : theme.textSecondary,
+                fontFamily:
+                  activeTab === 'pending' ? FONTS.extraBold : FONTS.semiBold,
+              },
+            ]}
+          >
+            Pending
+          </Text>
+        </Pressable>
+
+        <Pressable
           onPress={() => switchTab('analytics')}
           style={[
             styles.navItem,
@@ -640,35 +726,22 @@ function TackerAppContent() {
             Category
           </Text>
         </Pressable>
-
-        <Pressable
-          onPress={() => switchTab('settings')}
-          style={[
-            styles.navItem,
-            activeTab === 'settings' && { backgroundColor: `${theme.mainComp}18` },
-          ]}
-        >
-          <Ionicons
-            name={activeTab === 'settings' ? 'settings' : 'settings-outline'}
-            size={17}
-            color={activeTab === 'settings' ? theme.mainComp : theme.textSecondary}
-          />
-          <Text
-            style={[
-              styles.navLabel,
-              {
-                color: activeTab === 'settings' ? theme.mainComp : theme.textSecondary,
-                fontFamily:
-                  activeTab === 'settings' ? FONTS.extraBold : FONTS.semiBold,
-              },
-            ]}
-          >
-            Settings
-          </Text>
-        </Pressable>
       </View>
 
       {/* Modals */}
+      <EditRemarkModal
+        transaction={editingTxn}
+        categories={categories}
+        theme={theme}
+        currency={settings.currency}
+        onClose={() => setEditingTxn(null)}
+        onSave={async (id, data) => {
+          await updateTransaction(id, data);
+          await refreshData();
+          autoBackupIfSignedIn();
+        }}
+        onDelete={confirmDeleteTransaction}
+      />
       <QuickAddModal
         visible={addVisible}
         initialType={addInitialType}
@@ -680,6 +753,7 @@ function TackerAppContent() {
         onSave={async (data) => {
           await addTransaction(data);
           await refreshData();
+          autoBackupIfSignedIn();
         }}
       />
 
@@ -822,6 +896,22 @@ const styles = StyleSheet.create({
     borderRadius: 16,
   },
   navLabel: { fontSize: 10 },
+  badgeDot: {
+    position: 'absolute',
+    top: -4,
+    right: -8,
+    minWidth: 15,
+    height: 15,
+    borderRadius: 8,
+    paddingHorizontal: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeDotText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontFamily: FONTS.extraBold,
+  },
   fab: {
     width: 42,
     height: 42,

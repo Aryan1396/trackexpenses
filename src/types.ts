@@ -2,7 +2,7 @@ export type ThemeMode = 'light' | 'dark';
 export type PeriodType = 'daily' | 'weekly' | 'monthly' | 'custom';
 export type EntryType = 'expense' | 'income';
 export type PaymentMode = 'UPI' | 'Cash' | 'Card';
-export type ScreenTab = 'home' | 'calendar' | 'analytics' | 'settings';
+export type ScreenTab = 'home' | 'calendar' | 'pending' | 'analytics' | 'settings';
 
 export interface Category {
   id: number;
@@ -43,4 +43,5 @@ export interface AppSettings {
   currency: string;
   gestureEnabled: boolean;
   gestureType: GestureType;
+  profileDone?: boolean;
 }

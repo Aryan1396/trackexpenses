@@ -8,16 +8,20 @@ import { formatCurrency, formatShortCurrency, toDateKey } from '../utils/format'
 interface CalendarScreenProps {
   theme: ThemePalette;
   currency: string;
+  monthlyBudget: number;
   categories: Category[];
   transactions: Transaction[];
+  onEditTransaction: (txn: Transaction) => void;
   onDeleteTransaction: (id: number) => void;
 }
 
 export function CalendarScreen({
   theme,
   currency,
+  monthlyBudget,
   categories,
   transactions,
+  onEditTransaction,
   onDeleteTransaction,
 }: CalendarScreenProps) {
   const [viewDate, setViewDate] = useState(() => new Date());
@@ -152,7 +156,10 @@ export function CalendarScreen({
         >
           <Text style={[styles.sumLabel, { color: theme.textSecondary }]}>Balance</Text>
           <Text style={[styles.sumVal, { color: theme.mainComp }]}>
-            {formatShortCurrency(monthIncome - monthExpense, currency)}
+            {formatShortCurrency(
+              (monthIncome > 0 ? monthIncome : monthlyBudget) - monthExpense,
+              currency
+            )}
           </Text>
         </View>
       </View>
@@ -261,6 +268,7 @@ export function CalendarScreen({
               return (
                 <Pressable
                   key={t.id}
+                  onPress={() => onEditTransaction(t)}
                   onLongPress={() => onDeleteTransaction(t.id)}
                   style={[
                     styles.txnRow,

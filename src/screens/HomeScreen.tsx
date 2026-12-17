@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Category, PendingTransaction, PeriodType, Transaction } from '../types';
+import { Category, PeriodType, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, getGreeting, toDateKey } from '../utils/format';
@@ -14,12 +14,10 @@ interface HomeScreenProps {
   monthlyBudget: number;
   categories: Category[];
   transactions: Transaction[];
-  pendingTransactions: PendingTransaction[];
   scrollY: Animated.Value;
   onOpenAnalytics: () => void;
+  onEditTransaction: (txn: Transaction) => void;
   onDeleteTransaction: (id: number) => void;
-  onApprovePending: (pendingId: number, categoryId: number) => void;
-  onDismissPending: (pendingId: number) => void;
   onAddIncome?: () => void;
   onDoubleTapHero?: () => void;
 }
@@ -31,12 +29,10 @@ export function HomeScreen({
   monthlyBudget,
   categories,
   transactions,
-  pendingTransactions,
   scrollY,
   onOpenAnalytics,
+  onEditTransaction,
   onDeleteTransaction,
-  onApprovePending,
-  onDismissPending,
   onAddIncome,
   onDoubleTapHero,
 }: HomeScreenProps) {
@@ -339,84 +335,6 @@ export function HomeScreen({
           })}
         </View>
 
-        {/* Pending Auto-Detected Payments (Needs Category Approval) */}
-        {pendingTransactions.length > 0 && (
-          <View
-            style={[
-              styles.innerCard,
-              {
-                backgroundColor: theme.bgSubtle,
-                borderColor: theme.mainComp,
-                borderWidth: 1.5,
-              },
-            ]}
-          >
-            <View style={styles.cardHeader}>
-              <View>
-                <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
-                  ⏳ Pending Approval ({pendingTransactions.length})
-                </Text>
-                <Text style={[styles.cardSub, { color: theme.textSecondary }]}>
-                  Pick a category to approve &amp; save into Tracker
-                </Text>
-              </View>
-            </View>
-
-            {pendingTransactions.map((p) => (
-              <View
-                key={p.id}
-                style={[
-                  styles.pendingItem,
-                  { backgroundColor: theme.bgCard, borderColor: theme.border },
-                ]}
-              >
-                <View style={styles.pendingTopRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.pendingAmt, { color: theme.expense }]}>
-                      {formatCurrency(p.amount, currency)}
-                    </Text>
-                    <Text
-                      style={[styles.pendingMeta, { color: theme.textPrimary }]}
-                      numberOfLines={1}
-                    >
-                      {p.note || 'Unknown Merchant'} • {p.paymentMode} • {p.date}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => onDismissPending(p.id)}
-                    hitSlop={8}
-                    style={[styles.dismissBtn, { backgroundColor: theme.bgSubtle }]}
-                  >
-                    <Ionicons name="close" size={14} color={theme.textSecondary} />
-                  </Pressable>
-                </View>
-
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.pendingCatRow}
-                >
-                  {categories.map((c) => (
-                    <Pressable
-                      key={c.id}
-                      onPress={() => onApprovePending(p.id, c.id)}
-                      style={[
-                        styles.pendingCatChip,
-                        { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-                      ]}
-                    >
-                      <Text style={{ fontSize: 13 }}>{c.emoji}</Text>
-                      <Text style={[styles.pendingCatText, { color: theme.textPrimary }]}>
-                        {c.name}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              </View>
-            ))}
-          </View>
-        )}
-
         {/* Custom Date Range */}
         {period === 'custom' && (
           <View
@@ -646,6 +564,7 @@ export function HomeScreen({
                 return (
                   <Pressable
                     key={t.id}
+                    onPress={() => onEditTransaction(t)}
                     onLongPress={() => onDeleteTransaction(t.id)}
                     style={[
                       styles.txnRow,
