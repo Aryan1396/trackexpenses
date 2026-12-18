@@ -378,20 +378,27 @@ export function HomeScreen({
         <Animated.View style={{ transform: [{ scale: heroScale }] }}>
           <Pressable
             onPress={handleHeroPress}
-            style={[styles.heroCard, { backgroundColor: theme.mainComp }]}
+            style={[
+              styles.heroCard,
+              {
+                backgroundColor: theme.heroBg,
+                borderWidth: theme.mode === 'dark' ? 1 : 0,
+                borderColor: '#665245',
+              },
+            ]}
           >
             <View style={styles.heroTop}>
               <Text style={[styles.heroLabel, { color: theme.heroSub }]}>
                 {periodLabel.toUpperCase()}
               </Text>
               <View style={[styles.heroBadge, { backgroundColor: theme.heroChip }]}>
-                <Text style={[styles.heroBadgeText, { color: theme.mainCompText }]}>
+                <Text style={[styles.heroBadgeText, { color: theme.heroText }]}>
                   {budgetPct}% used
                 </Text>
               </View>
             </View>
 
-            <Text style={[styles.heroAmount, { color: theme.mainCompText }]}>
+            <Text style={[styles.heroAmount, { color: theme.heroText }]}>
               {formatCurrency(totalExpense, currency)}
             </Text>
 
@@ -399,7 +406,7 @@ export function HomeScreen({
               <View
                 style={[
                   styles.progressFill,
-                  { width: `${budgetPct}%`, backgroundColor: theme.mainCompText },
+                  { width: `${budgetPct}%`, backgroundColor: theme.heroProgress },
                 ]}
               />
             </View>
@@ -416,7 +423,7 @@ export function HomeScreen({
                   <Text style={[styles.statLabel, { color: theme.heroSub }]}>
                     Income {onAddIncome ? '+' : ''}
                   </Text>
-                  <Text style={[styles.statVal, { color: theme.mainCompText }]}>
+                  <Text style={[styles.statVal, { color: theme.heroText }]}>
                     {formatCurrency(totalIncome, currency)}
                   </Text>
                 </View>
@@ -430,7 +437,7 @@ export function HomeScreen({
                   <Text style={[styles.statLabel, { color: theme.heroSub }]}>
                     {totalIncome > 0 ? 'Saved' : 'Budget Left'}
                   </Text>
-                  <Text style={[styles.statVal, { color: theme.mainCompText }]}>
+                  <Text style={[styles.statVal, { color: theme.heroText }]}>
                     {formatCurrency(savedAmount, currency)}
                   </Text>
                 </View>
@@ -633,12 +640,13 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   sheet: {
-    borderTopLeftRadius: 34,
-    borderTopRightRadius: 34,
-    borderTopWidth: 1,
-    paddingHorizontal: 16,
-    paddingTop: 18,
-    paddingBottom: 24,
+    borderRadius: 30,
+    borderWidth: 1,
+    marginHorizontal: 10,
+    marginBottom: 8,
+    paddingHorizontal: 14,
+    paddingTop: 16,
+    paddingBottom: 18,
     gap: 14,
   },
   periodCard: {

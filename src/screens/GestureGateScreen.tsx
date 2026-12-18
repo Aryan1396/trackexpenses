@@ -318,7 +318,12 @@ export function GestureGateScreen({
       >
         {stage === 'google' ? (
           <View style={[styles.googleHeroRoot, { backgroundColor: theme.bgCard }]}>
-            <View style={{ backgroundColor: theme.mainComp, paddingTop: insets.top }}>
+            <View
+              style={{
+                backgroundColor: theme.mode === 'dark' ? '#2A2321' : '#5C3A21',
+                paddingTop: insets.top,
+              }}
+            >
               <PaymentHeroAnimation theme={theme} />
             </View>
 
@@ -339,7 +344,7 @@ export function GestureGateScreen({
                   </Text>
                 </Text>
                 <Text style={[styles.welcomeSub, { color: theme.textSecondary }]}>
-                  Smart expense tracking with instant Google Drive backup &amp; restore.
+                  Auto-track expenses, stay on budget &amp; sync to Google Drive.
                 </Text>
               </View>
 
@@ -350,13 +355,13 @@ export function GestureGateScreen({
                   style={[
                     styles.googlePillBtn,
                     {
-                      backgroundColor: theme.bgSubtle,
-                      borderColor: theme.border,
+                      backgroundColor: theme.mainComp,
+                      borderColor: theme.mainComp,
                     },
                   ]}
                 >
                   {driveBusy ? (
-                    <ActivityIndicator size="small" color={theme.mainComp} />
+                    <ActivityIndicator size="small" color={theme.mainCompText} />
                   ) : (
                     <>
                       <View style={styles.googleBadgeCircle}>
@@ -381,11 +386,11 @@ export function GestureGateScreen({
                       </View>
                       <Text
                         numberOfLines={1}
-                        style={[styles.googlePillText, { color: theme.textPrimary }]}
+                        style={[styles.googlePillText, { color: theme.mainCompText }]}
                       >
                         {driveUser ? `Continue as ${driveUser.email}` : 'Continue with Google'}
                       </Text>
-                      <View style={[styles.pillArrowWrap, { backgroundColor: theme.mainComp }]}>
+                      <View style={[styles.pillArrowWrap, { backgroundColor: theme.heroChip }]}>
                         <Ionicons name="arrow-forward" size={14} color={theme.mainCompText} />
                       </View>
                     </>
@@ -400,13 +405,20 @@ export function GestureGateScreen({
 
                 <Pressable
                   onPress={() => setStage('profile')}
-                  style={[styles.offlinePillBtn, { borderColor: theme.border }]}
+                  style={[
+                    styles.offlinePillBtn,
+                    { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                  ]}
                 >
-                  <Text style={[styles.offlinePillText, { color: theme.textSecondary }]}>
+                  <Text style={[styles.offlinePillText, { color: theme.textPrimary }]}>
                     Use offline without Google
                   </Text>
                 </Pressable>
               </View>
+
+              <Text style={[styles.privacyFooter, { color: theme.textSecondary }]}>
+                100% private • Syncs to your own Google Drive
+              </Text>
             </View>
           </View>
         ) : stage === 'profile' ? (
@@ -884,6 +896,20 @@ const styles = StyleSheet.create({
   offlinePillText: {
     fontSize: 13.5,
     fontFamily: FONTS.bold,
+  },
+  welcomeSubDrive: {
+    fontSize: 12.5,
+    fontFamily: FONTS.medium,
+    textAlign: 'center',
+    lineHeight: 18,
+    paddingHorizontal: 10,
+    marginTop: 2,
+  },
+  privacyFooter: {
+    fontSize: 11.5,
+    fontFamily: FONTS.medium,
+    textAlign: 'center',
+    opacity: 0.8,
   },
   googleSecondaryBtn: {
     flexDirection: 'row',
