@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tacker — Modern Navbar &amp; Vibrant Professional UI</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      background: #D6D3CD;
+      color: #111827;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, system-ui, sans-serif;
+      margin: 0;
+      padding: 0;
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .name-display-font {
+      font-family: Georgia, "Times New Roman", "Playfair Display", serif;
+      letter-spacing: -1px;
+    }
+    @keyframes scanBeam {
+      0%, 100% { transform: translateY(0px); opacity: 0.25; }
+      50% { transform: translateY(44px); opacity: 0.95; }
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.85); opacity: 0.65; }
+      70% { transform: scale(1.22); opacity: 0; }
+      100% { transform: scale(1.22); opacity: 0; }
+    }
+    @keyframes floatCoin {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-5px); }
+    }
+    @keyframes sceneOneLoop {
+      0%, 42% { opacity: 1; transform: translateY(0px) scale(1); }
+      48%, 94% { opacity: 0; transform: translateY(-8px) scale(0.95); }
+      100% { opacity: 1; transform: translateY(0px) scale(1); }
+    }
+    @keyframes sceneTwoLoop {
+      0%, 45% { opacity: 0; transform: translateY(10px) scale(0.95); }
+      52%, 92% { opacity: 1; transform: translateY(0px) scale(1); }
+      98%, 100% { opacity: 0; transform: translateY(-6px) scale(0.95); }
+    }
+    @keyframes cardTapMotion {
+      0%, 50% { transform: translate(18px, -18px) rotate(-14deg); }
+      68%, 82% { transform: translate(0px, 0px) rotate(-4deg); }
+      95%, 100% { transform: translate(18px, -18px) rotate(-14deg); }
+    }
+    @keyframes nfcWave {
+      0%, 62% { opacity: 0; transform: scale(0.7); }
+      72% { opacity: 0.9; transform: scale(1.05); }
+      86%, 100% { opacity: 0; transform: scale(1.35); }
+    }
+    @keyframes coinJump1 {
+      0%, 22% { opacity: 0; transform: translate(0px, 12px) scale(0.5); }
+      30% { opacity: 1; transform: translate(-12px, -22px) scale(1.05); }
+      44%, 100% { opacity: 0; transform: translate(-20px, -38px) scale(0.6); }
+    }
+    @keyframes coinJump2 {
+      0%, 24% { opacity: 0; transform: translate(0px, 12px) scale(0.5); }
+      33% { opacity: 1; transform: translate(4px, -28px) scale(1.1); }
+      46%, 100% { opacity: 0; transform: translate(8px, -44px) scale(0.6); }
+    }
+    @keyframes coinJump3 {
+      0%, 26% { opacity: 0; transform: translate(0px, 12px) scale(0.5); }
+      35% { opacity: 1; transform: translate(18px, -20px) scale(1); }
+      48%, 100% { opacity: 0; transform: translate(26px, -34px) scale(0.6); }
+    }
+    @keyframes coinTap1 {
+      0%, 72% { opacity: 0; transform: translate(0px, 12px) scale(0.5); }
+      80% { opacity: 1; transform: translate(-14px, -22px) scale(1.05); }
+      94%, 100% { opacity: 0; transform: translate(-22px, -38px) scale(0.6); }
+    }
+    @keyframes coinTap2 {
+      0%, 74% { opacity: 0; transform: translate(0px, 12px) scale(0.5); }
+      82% { opacity: 1; transform: translate(2px, -28px) scale(1.1); }
+      96%, 100% { opacity: 0; transform: translate(6px, -44px) scale(0.6); }
+    }
+    @keyframes coinTap3 {
+      0%, 76% { opacity: 0; transform: translate(0px, 12px) scale(0.5); }
+      84% { opacity: 1; transform: translate(16px, -20px) scale(1); }
+      98%, 100% { opacity: 0; transform: translate(24px, -34px) scale(0.6); }
+    }
+    @keyframes paidPop1 {
+      0%, 20% { opacity: 0; transform: scale(0.6); }
+      28%, 40% { opacity: 1; transform: scale(1); }
+      46%, 100% { opacity: 0; transform: scale(0.8); }
+    }
+    @keyframes paidPop2 {
+      0%, 70% { opacity: 0; transform: scale(0.6); }
+      78%, 90% { opacity: 1; transform: scale(1); }
+      96%, 100% { opacity: 0; transform: scale(0.8); }
+    }
+    .anim-scan { animation: scanBeam 2.2s ease-in-out infinite; }
+    .anim-ring { animation: pulseRing 2.2s cubic-bezier(0.2, 0.7, 0.3, 1) infinite; transform-origin: center; }
+    .anim-float { animation: floatCoin 2.8s ease-in-out infinite; }
+    .anim-scene-1 { animation: sceneOneLoop 7s ease-in-out infinite; }
+    .anim-scene-2 { animation: sceneTwoLoop 7s ease-in-out infinite; }
+    .anim-card-tap { animation: cardTapMotion 7s ease-in-out infinite; transform-origin: 95px 78px; }
+    .anim-nfc { animation: nfcWave 7s ease-out infinite; transform-origin: 148px 72px; }
+    .anim-coin-1 { animation: coinJump1 7s ease-out infinite; }
+    .anim-coin-2 { animation: coinJump2 7s ease-out infinite; }
+    .anim-coin-3 { animation: coinJump3 7s ease-out infinite; }
+    .anim-tap-coin-1 { animation: coinTap1 7s ease-out infinite; }
+    .anim-tap-coin-2 { animation: coinTap2 7s ease-out infinite; }
+    .anim-tap-coin-3 { animation: coinTap3 7s ease-out infinite; }
+    .anim-paid-1 { animation: paidPop1 7s ease-out infinite; transform-origin: 168px 52px; }
+    .anim-paid-2 { animation: paidPop2 7s ease-out infinite; transform-origin: 158px 46px; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .phone-shadow {
+      box-shadow: 0 28px 65px -15px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(0, 0, 0, 0.1);
+    }
+
+    #phone-frame {
+      --bg-canvas: linear-gradient(180deg, #EDE7DD 0%, #F4F1EC 38%, #ECE8E1 100%);
+      --bg-card: #FFFFFF;
+      --bg-subtle: #F5F3EF;
+      --border-card: #E2DDD4;
+      --text-primary: #181411;
+      --text-secondary: #635B53;
+      --main-comp: #5C3A21;
+      --main-comp-2: #3F2614;
+      --main-comp-text: #FFFFFF;
+      --hero-chip: rgba(255, 255, 255, 0.18);
+      --hero-sub: rgba(255, 255, 255, 0.88);
+      --hero-divider: rgba(255, 255, 255, 0.22);
+      --header-blur-bg: rgba(244, 241, 236, 0.65);
+      --dock-bg: rgba(255, 255, 255, 0.80);
+      --expense-text: #DC2626;
+      --income-text: #059669;
+    }
+
+    #phone-frame.dark-mode {
+      --bg-canvas: linear-gradient(180deg, #161618 0%, #161618 100%);
+      --bg-card: #222225;
+      --bg-subtle: #2D2D32;
+      --border-card: #3B3B42;
+      --text-primary: #F4F4F6;
+      --text-secondary: #A1A1AA;
+      --main-comp: #F0DFC2;
+      --main-comp-2: #E5D1AF;
+      --main-comp-text: #161618;
+      --hero-chip: rgba(22, 22, 24, 0.09);
+      --hero-sub: rgba(22, 22, 24, 0.76);
+      --hero-divider: rgba(22, 22, 24, 0.16);
+      --header-blur-bg: rgba(22, 22, 24, 0.80);
+      --dock-bg: rgba(34, 34, 37, 0.94);
+      --expense-text: #FB7185;
+      --income-text: #34D399;
+    }
+
+    .app-surface { background: var(--bg-canvas); color: var(--text-primary); }
+    .app-card { background: var(--bg-card); border: 1px solid var(--border-card); }
+    .app-subtle { background: var(--bg-subtle); }
+    .app-muted { color: var(--text-secondary); }
+    .app-border { border-color: var(--border-card); }
+    .main-comp-bg { background: linear-gradient(135deg, var(--main-comp) 0%, var(--main-comp-2) 100%); color: var(--main-comp-text); }
+
+    .floating-header {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 20;
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .floating-header.scrolled {
+      background: var(--header-blur-bg);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border-card);
+    }
+    .floating-dock {
+      position: absolute;
+      bottom: 12px;
+      left: 14px;
+      right: 14px;
+      z-index: 20;
+      border-radius: 26px;
+      background: var(--dock-bg);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--border-card);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+    }
+  </style>
+</head>
+<body class="min-h-screen py-6 px-4 flex flex-col items-center">
+
+  <!-- Top Presentation Bar -->
+  <div class="w-full max-w-5xl mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-3 bg-white border border-gray-300 rounded-2xl px-5 py-4 shadow-sm">
+    <div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#10B981]/10 text-[#059669] border border-[#10B981]/25">Modern Navbar &amp; Palette</span>
+        <span class="text-xs text-gray-600">Branded Top Bar • Floating Pill Bottom Dock • Warm Alabaster / Deep Black</span>
+      </div>
+      <h1 class="text-lg font-bold text-gray-900 mt-1">Tacker — Updated Navbar &amp; Color Polish</h1>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <button onclick="toggleAuthPreview()" id="view-toggle-btn" class="px-3.5 py-1.5 rounded-lg font-bold bg-[#5C3A21] text-white transition">Show Dashboard</button>
+      <button onclick="toggleDarkMode()" class="px-3.5 py-1.5 rounded-lg font-bold bg-[#050505] text-[#F5F5DC] transition">Toggle Dark / Light</button>
+    </div>
+  </div>
+
+  <!-- Main Presentation Layout -->
+  <div class="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+
+    <!-- Left: Interactive Mobile Phone Frame -->
+    <div class="lg:col-span-5 flex justify-center">
+      <div id="phone-frame" class="w-[375px] h-[780px] app-surface rounded-[44px] phone-shadow border-[8px] border-[#111111] overflow-hidden flex flex-col relative transition-colors duration-300">
+
+        <!-- LOGIN / CONTINUE WITH GOOGLE FIRST PAGE (Wave Split + 3D 2-Scene Motion Graphics + Google G Logo) -->
+        <div id="auth-view" class="absolute inset-0 z-40 app-surface flex flex-col overflow-hidden">
+
+          <!-- Top Hero with 3D Isometric 2-Scene Motion Graphics + Subtle Grid & S-Wave Split -->
+          <div class="h-[305px] main-comp-bg flex flex-col items-center justify-center px-6 pb-7 shrink-0 relative overflow-hidden">
+            <!-- Subtle Isometric Grid & Diagonal Sheen (no plain circles) -->
+            <svg class="absolute inset-0 w-full h-full opacity-10 pointer-events-none" viewBox="0 0 375 305" fill="none">
+              <path d="M0 70 L375 15 M0 150 L375 95 M0 230 L375 175" stroke="currentColor" stroke-width="1" stroke-dasharray="6 8" />
+              <path d="M75 0 L20 305 M195 0 L140 305 M315 0 L260 305" stroke="currentColor" stroke-width="1" stroke-dasharray="6 8" />
+            </svg>
+
+            <!-- Exact User SVG (assets/hero-payment.svg.svg) -->
+            <div class="relative w-[260px] h-[220px] flex items-center justify-center">
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="220" viewBox="0 0 260 220" fill="none" role="img" aria-labelledby="payment-title payment-desc">
+  <title id="payment-title">Alternating QR and card payments</title>
+  <desc id="payment-desc">A hand holds a smartphone to scan a QR stand. After payment succeeds and gold rupee coins float upward, the QR scene fades away and a card taps a point-of-sale terminal. After confirmation and floating coins, the QR scene returns. One complete loop lasts 10.4 seconds.</desc>
+
+  <style>
+    /* Each scene has its own 5.2-second payment cycle.
+       The 10.4-second stage clock exposes only one scene at a time. */
+    .stage-qr { opacity: 1; animation: qrStage 10.4s ease-in-out infinite; }
+    .stage-pos { opacity: 0; animation: posStage 10.4s ease-in-out infinite; }
+    @keyframes qrStage {
+      0% { opacity: 0; }
+      2.5%, 46.8% { opacity: 1; }
+      49.5%, 100% { opacity: 0; }
+    }
+    @keyframes posStage {
+      0%, 50% { opacity: 0; }
+      52.5%, 96.8% { opacity: 1; }
+      99.5%, 100% { opacity: 0; }
+    }
+    .phone-approach { animation: phoneMove 5.2s cubic-bezier(.22,.65,.25,1) infinite; }
+    .card-approach { animation: cardMove 5.2s cubic-bezier(.22,.65,.25,1) infinite; }
+    .scan-beam { opacity: 0; animation: scanBeam 5.2s ease-in-out infinite; }
+    .stand-scan, .phone-scan { opacity: 0; animation: scanLine 5.2s ease-in-out infinite; }
+    .tap-waves { opacity: 0; animation: tapWave 5.2s ease-in-out infinite; }
+    .pay-wait { animation: waitState 5.2s ease-in-out infinite; }
+    .pay-success { opacity: 0; animation: successState 5.2s ease-in-out infinite; }
+    .tick-draw { stroke-dasharray: 18; stroke-dashoffset: 18; animation: drawCheck 5.2s ease-out infinite; }
+    .coin { opacity: 0; }
+    .coin-a { animation: floatA 5.2s cubic-bezier(.16,.67,.31,1) infinite; }
+    .coin-b { animation: floatB 5.2s cubic-bezier(.16,.67,.31,1) infinite; }
+    .coin-c { animation: floatC 5.2s cubic-bezier(.16,.67,.31,1) infinite; }
+    .coin-d { animation: floatD 5.2s cubic-bezier(.16,.67,.31,1) infinite; }
+    .coin-e { animation: floatE 5.2s cubic-bezier(.16,.67,.31,1) infinite; }
+    .coin-f { animation: floatF 5.2s cubic-bezier(.16,.67,.31,1) infinite; }
+    .coin-spark { opacity: 0; animation: sparkle 5.2s ease-in-out infinite; }
+    @keyframes phoneMove {
+      0%, 8%, 100% { transform: translate(-4px, 2px); }
+      26%, 43% { transform: translate(5px, -1.5px); }
+      51%, 78% { transform: translate(4px, -2px); }
+      91% { transform: translate(-4px, 2px); }
+    }
+    @keyframes cardMove {
+      0%, 9%, 100% { transform: translate(-13px, 5px); }
+      27% { transform: translate(3px, -1px); }
+      32%, 43% { transform: translate(1px, 0); }
+      59%, 79% { transform: translate(-8px, 4px); }
+      93% { transform: translate(-13px, 5px); }
+    }
+    @keyframes scanBeam {
+      0%, 10%, 46%, 100% { opacity: 0; }
+      19%, 32%, 40% { opacity: 1; }
+    }
+    @keyframes scanLine {
+      0%, 11% { transform: translateY(-12px); opacity:0; }
+      16% { transform: translateY(-12px); opacity:1; }
+      27% { transform: translateY(11px); opacity:1; }
+      38% { transform: translateY(-12px); opacity:1; }
+      43% { transform: translateY(4px); opacity: .9; }
+      47%, 100% { transform: translateY(10px); opacity:0; }
+    }
+    @keyframes tapWave {
+      0%, 16%, 47%, 100% { opacity: 0; transform: translateX(-4px); }
+      22%, 32%, 42% { opacity: 1; transform: translateX(0); }
+      27%, 37% { opacity: .36; transform: translateX(2px); }
+    }
+    @keyframes waitState { 0%, 42%, 100% { opacity: 1; } 48%, 82% { opacity: 0; } 90% { opacity: 1; } }
+    @keyframes successState { 0%, 42%, 100% { opacity: 0; } 48%, 82% { opacity: 1; } 89% { opacity: 0; } }
+    @keyframes drawCheck { 0%, 44% { stroke-dashoffset: 18; } 52%, 86% { stroke-dashoffset: 0; } 94%, 100% { stroke-dashoffset: 18; } }
+    @keyframes floatA {
+      0%, 48% { opacity: 0; transform: translate(0, 0) scale(.4); }
+      54% { opacity: 1; transform: translate(10px,-20px) scale(1.04); }
+      75% { opacity: 1; transform: translate(34px,-97px) scale(1); }
+      88%, 100% { opacity: 0; transform: translate(42px,-116px) scale(.85); }
+    }
+    @keyframes floatB {
+      0%, 52% { opacity: 0; transform: translate(0,0) scale(.4); }
+      58% { opacity: 1; transform: translate(-16px,-20px) scale(1); }
+      79% { opacity: 1; transform: translate(-32px,-91px) scale(.96); }
+      91%, 100% { opacity: 0; transform: translate(-38px,-106px) scale(.75); }
+    }
+    @keyframes floatC {
+      0%, 58% { opacity: 0; transform: translate(0,0) scale(.35); }
+      64% { opacity: 1; transform: translate(13px,-24px) scale(1); }
+      83% { opacity: 1; transform: translate(45px,-66px) scale(1); }
+      93%, 100% { opacity: 0; transform: translate(52px,-77px) scale(.7); }
+    }
+    @keyframes floatD {
+      0%, 48% { opacity: 0; transform: translate(0,0) scale(.4); }
+      54% { opacity: 1; transform: translate(26px,-16px) scale(1.04); }
+      75% { opacity: 1; transform: translate(56px,-47px) scale(1); }
+      88%, 100% { opacity: 0; transform: translate(62px,-61px) scale(.85); }
+    }
+    @keyframes floatE {
+      0%, 52% { opacity: 0; transform: translate(0,0) scale(.4); }
+      58% { opacity: 1; transform: translate(-18px,-17px) scale(1); }
+      79% { opacity: 1; transform: translate(-49px,-46px) scale(.96); }
+      91%, 100% { opacity: 0; transform: translate(-56px,-62px) scale(.75); }
+    }
+    @keyframes floatF {
+      0%, 58% { opacity: 0; transform: translate(0,0) scale(.35); }
+      64% { opacity: 1; transform: translate(25px,-7px) scale(1); }
+      83% { opacity: 1; transform: translate(68px,-21px) scale(1); }
+      93%, 100% { opacity: 0; transform: translate(75px,-34px) scale(.7); }
+    }
+    @keyframes sparkle { 0%, 57%, 92%, 100% { opacity:0; } 69%, 80% { opacity:.9; } }
+    @media (prefers-reduced-motion: reduce) {
+      .stage-qr, .stage-pos { animation: none; }
+      .stage-qr { opacity: 1; }
+      .stage-pos { opacity: 0; }
+      .phone-approach,.card-approach,.scan-beam,.stand-scan,.phone-scan,.tap-waves,.pay-wait,.pay-success,.tick-draw,.coin,.coin-spark {animation:none}
+      .pay-wait,.scan-beam,.stand-scan,.phone-scan,.tap-waves {opacity:0}
+      .pay-success {opacity:1}
+      .tick-draw {stroke-dashoffset:0}
+      .coin-a {opacity:1;transform:translate(34px,-97px)}
+      .coin-b {opacity:1;transform:translate(-32px,-91px)}
+      .coin-c {opacity:1;transform:translate(45px,-66px)}
+      .coin-d {opacity:1;transform:translate(56px,-47px)}
+      .coin-e {opacity:1;transform:translate(-49px,-46px)}
+      .coin-f {opacity:1;transform:translate(68px,-21px)}
+    }
+  </style>
+
+  <defs>
+    <linearGradient id="qr-phone-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#A27C60"/><stop offset=".18" stop-color="#6E4934"/><stop offset=".58" stop-color="#392B23"/><stop offset="1" stop-color="#1B1715"/>
+    </linearGradient>
+    <linearGradient id="qr-phone-frame" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#4F3A2F"/><stop offset=".5" stop-color="#201B18"/><stop offset="1" stop-color="#100E0D"/>
+    </linearGradient>
+    <linearGradient id="qr-screen" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#FFFCF6"/><stop offset=".55" stop-color="#F6EFE5"/><stop offset="1" stop-color="#E1D4C3"/>
+    </linearGradient>
+    <linearGradient id="qr-stand" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#FFFDF8"/><stop offset=".52" stop-color="#F5EDDF"/><stop offset="1" stop-color="#D4C1A8"/>
+    </linearGradient>
+    <linearGradient id="qr-stand-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#D6C2AA"/><stop offset="1" stop-color="#8D715A"/>
+    </linearGradient>
+    <linearGradient id="qr-base" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFF9EE"/><stop offset="1" stop-color="#C9B293"/>
+    </linearGradient>
+    <linearGradient id="qr-brand" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#966443"/><stop offset="1" stop-color="#553721"/>
+    </linearGradient>
+    <linearGradient id="qr-beam" x1="0" y1=".5" x2="1" y2=".5">
+      <stop stop-color="#47CBA2" stop-opacity="0"/><stop offset=".52" stop-color="#47CBA2" stop-opacity=".12"/><stop offset="1" stop-color="#53E8AF" stop-opacity=".36"/>
+    </linearGradient>
+    <linearGradient id="qr-gold" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFF1AE"/><stop offset=".42" stop-color="#F3C266"/><stop offset="1" stop-color="#B67529"/>
+    </linearGradient>
+    <linearGradient id="qr-gold-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#D29B43"/><stop offset="1" stop-color="#90521E"/>
+    </linearGradient>
+    <linearGradient id="qr-skin" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#F9D8AE"/><stop offset=".55" stop-color="#E9B587"/><stop offset="1" stop-color="#C5865B"/>
+    </linearGradient>
+    <filter id="qr-shadow" x="-40%" y="-100%" width="180%" height="300%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+    <filter id="qr-glow" x="-35%" y="-150%" width="170%" height="400%">
+      <feGaussianBlur stdDeviation="1.6"/>
+    </filter>
+    <clipPath id="qr-screen-clip"><rect x="0" y="0" width="49" height="96" rx="8"/></clipPath>
+    <g id="qr-finder">
+      <rect width="11" height="11" rx="1.15" fill="#62452F"/>
+      <rect x="2" y="2" width="7" height="7" rx=".55" fill="#FFFDF8"/>
+      <rect x="3.6" y="3.6" width="3.8" height="3.8" rx=".4" fill="#62452F"/>
+    </g>
+    <g id="qr-coin">
+      <ellipse cx="2.6" cy="2" rx="10.5" ry="12.5" fill="url(#qr-gold-edge)"/>
+      <ellipse rx="10.5" ry="12.5" fill="url(#qr-gold)" stroke="#FFEAA4" stroke-width=".9"/>
+      <ellipse rx="8" ry="9.7" stroke="#B5792D" stroke-opacity=".7" stroke-width=".8"/>
+      <path d="M-3.2-5.4H4M-3.2-2.7H4M-.5-5.4C3.4-4.6 3.5.9-2.8.9L3.1 6" stroke="#87531D" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M-7.5-5.7C-6.2-8.4-4.8-9.7-2.6-10.1" stroke="#FFF7CE" stroke-width="1" stroke-linecap="round"/>
+    </g>
+  
+    <linearGradient id="qr-hand-light" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#FADAB5"/><stop offset=".35" stop-color="#F1C69D"/><stop offset=".7" stop-color="#DD9F73"/><stop offset="1" stop-color="#B87B53"/>
+    </linearGradient>
+    <linearGradient id="qr-hand-back" x1=".15" y1="0" x2=".85" y2="1">
+      <stop stop-color="#EFC198"/><stop offset=".54" stop-color="#D8A17A"/><stop offset="1" stop-color="#AE6F4A"/>
+    </linearGradient>
+    <linearGradient id="qr-thumb" x1="0" y1="0" x2="1" y2=".85">
+      <stop stop-color="#F6D1A7"/><stop offset=".42" stop-color="#EFC29C"/><stop offset=".77" stop-color="#DFA77D"/><stop offset="1" stop-color="#D4956B"/>
+    </linearGradient>
+    <linearGradient id="qr-cuff" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#B99572"/><stop offset=".48" stop-color="#78563D"/><stop offset="1" stop-color="#513626"/>
+    </linearGradient>
+    <linearGradient id="qr-nail" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFE1C5"/><stop offset="1" stop-color="#E7B28B"/>
+    </linearGradient>
+
+    <linearGradient id="pos-body" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFFCF6"/><stop offset=".48" stop-color="#F0E6D7"/><stop offset="1" stop-color="#CDB99E"/>
+    </linearGradient>
+    <linearGradient id="pos-side" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#C3AB91"/><stop offset=".55" stop-color="#9E8067"/><stop offset="1" stop-color="#72543F"/>
+    </linearGradient>
+    <linearGradient id="pos-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#493A2D"/><stop offset=".55" stop-color="#302922"/><stop offset="1" stop-color="#151814"/>
+    </linearGradient>
+    <linearGradient id="pos-display" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#3D4A3D"/><stop offset=".65" stop-color="#202923"/><stop offset="1" stop-color="#182019"/>
+    </linearGradient>
+    <linearGradient id="pos-gold" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#93704B"/><stop offset=".17" stop-color="#E3B97B"/><stop offset=".37" stop-color="#F6D49C"/><stop offset=".66" stop-color="#BD874B"/><stop offset="1" stop-color="#8A5730"/>
+    </linearGradient>
+    <linearGradient id="pos-card-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#AD7E4D"/><stop offset="1" stop-color="#654328"/>
+    </linearGradient>
+    <linearGradient id="pos-chip" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFF2BD"/><stop offset="1" stop-color="#B88742"/>
+    </linearGradient>
+    <linearGradient id="pos-key" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#F5ECDD"/><stop offset="1" stop-color="#D6C6B0"/>
+    </linearGradient>
+    <linearGradient id="pos-paper" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFFDF7"/><stop offset="1" stop-color="#E3D6C1"/>
+    </linearGradient>
+    <linearGradient id="pos-signal" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#9AE9C8"/><stop offset="1" stop-color="#4CBC91"/>
+    </linearGradient>
+    <filter id="pos-shadow" x="-40%" y="-110%" width="180%" height="320%"><feGaussianBlur stdDeviation="5.2"/></filter>
+    <filter id="pos-card-shadow" x="-30%" y="-40%" width="170%" height="190%"><feGaussianBlur stdDeviation="1.65"/></filter>
+    <clipPath id="pos-card-clip"><rect width="104" height="65.5" rx="6.5"/></clipPath>
+    <g id="pos-keycap">
+      <rect y="1.6" width="16" height="10" rx="2.5" fill="#AD9B83"/>
+      <rect width="16" height="10" rx="2.5" fill="url(#pos-key)" stroke="#FDF5E8" stroke-width=".55"/>
+    </g>
+    <g id="pos-contactless" stroke-linecap="round" stroke-width="1.65">
+      <path d="M0 4.5Q4 8 0 11.5M4.1 2Q10.2 8 4.1 14M8.4-.3Q16.6 8 8.4 16.3"/>
+    </g>
+  
+    <!-- Soft base blend keeps the thumb attached to the palm instead of looking pasted on. -->
+    <linearGradient id="qr-thumb-blend" gradientUnits="userSpaceOnUse" x1="0" y1="125" x2="0" y2="162">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset=".52" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <mask id="qr-thumb-mask" maskUnits="userSpaceOnUse" x="35" y="119" width="35" height="45">
+      <rect x="35" y="119" width="35" height="45" fill="url(#qr-thumb-blend)"/>
+    </mask>
+  </defs>
+  <g class="stage-qr" transform="translate(0 10)">
+
+  <!-- Shared ground and contact shadows, not an opaque background. -->
+  <ellipse cx="135" cy="174" rx="103" ry="10" fill="#21170F" opacity=".25" filter="url(#qr-shadow)"/>
+  <ellipse cx="184" cy="171" rx="39" ry="5" fill="#21170F" opacity=".18"/>
+
+  <!-- QR payment stand: broad chamfered base, solid side, softly lit face. -->
+  <path d="M147 153L196 150 218 162Q220 164 217 167L163 178 139 166Q136 164 139 161Z" fill="#8B7058"/>
+  <path d="M147 150L196 147 218 159Q220 161 217 164L163 175 139 163Q136 161 139 158Z" fill="url(#qr-base)" stroke="#F8EBD8" stroke-width=".9" stroke-linejoin="round"/>
+  <path d="M196 51L205 58 204 153Q203 157 198 159L191 161 191 54Z" fill="url(#qr-stand-edge)"/>
+  <path d="M151 48Q145 48 145 55L147 153Q147 159 153 160L191 161Q198 161 198 154L198 57Q198 51 191 50Z" fill="url(#qr-stand)" stroke="#FFF7E9" stroke-width="1.25" stroke-linejoin="round"/>
+  <path d="M148 55V151Q148 156 152 157" stroke="#FFFDF8" stroke-opacity=".7" stroke-width=".75" stroke-linecap="round"/>
+  <rect x="152" y="59" width="39" height="11" rx="4.5" fill="url(#qr-brand)"/>
+  <text x="171.5" y="66.6" fill="#FFF6E6" font-family="Arial, sans-serif" font-size="6.4" font-weight="700" text-anchor="middle" letter-spacing=".55">UPI PAY</text>
+  <rect x="152" y="76" width="40" height="41" rx="5" fill="#FFFDF9" stroke="#D4C3AD" stroke-width=".9"/>
+  <g transform="translate(156 80)">
+    <use href="#qr-finder"/>
+    <use href="#qr-finder" x="21"/>
+    <use href="#qr-finder" y="21"/>
+    <path fill="#62452F" d="M13 0h3v6h-3zM17 4h3v6h-3zM12 9h5v3h-5zM0 13h6v3H0zM8 12h3v7H8zM3 17h5v3H3zM13 14h4v4h-4zM19 12h4v3h-4zM25 13h7v3h-7zM22 17h3v8h-3zM27 18h5v4h-5zM13 21h5v4h-5zM12 27h4v5h-4zM19 25h3v7h-3zM26 25h6v3h-6zM25 29h3v3h-3zM30 30h2v2h-2z"/>
+  </g>
+  <g class="stand-scan"><rect x="156" y="93" width="32" height="1.5" rx=".75" fill="#33B68B" opacity=".7" filter="url(#qr-glow)"/>
+  <rect x="156" y="93" width="32" height="1" rx=".5" fill="#36BD90"/></g>
+  <g class="pay-wait">
+    <circle cx="171.5" cy="134" r="7.5" fill="#DCCEB8"/>
+    <circle cx="171.5" cy="134" r="2" fill="#927355"/>
+  </g>
+  <g class="pay-success">
+    <circle cx="171.5" cy="134" r="10" fill="#D5E8D2"/>
+    <circle cx="171.5" cy="134" r="7.5" fill="#4B9B73"/>
+    <path class="tick-draw" d="M167.5 134l2.7 2.7 5-5.6" stroke="#FFFDF4" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path d="M162 148h19" stroke="#AD9575" stroke-width="1.7" stroke-linecap="round" opacity=".5"/>
+
+  <!-- Light projected from phone to the symbolic QR. -->
+  <g class="scan-beam"><path d="M96 77L152 78V115L96 118Z" fill="url(#qr-beam)"/>
+  <path d="M100 78L151 78M102 116L152 115" stroke="#68DDB1" stroke-opacity=".3" stroke-width=".8"/></g>
+  
+
+  <!-- Anatomical grip: wrist, palm and wrapped fingertips behind the handset. -->
+  <g class="phone-approach">
+    <!-- Soft cotton cuff and tapered wrist. -->
+    <path d="M24 188Q26 181 30 170L40 149Q41 144 42 138Q43 128 50 123L67 122Q72 122 78 128L91 146Q93 152 86 162Q78 174 71 185L67 195Z" fill="url(#qr-hand-light)" stroke="#AD7752" stroke-width=".9" stroke-linejoin="round"/>
+    <path d="M34 169Q47 166 53 155Q59 144 63 139L78 144Q80 156 72 168L64 184Q50 185 35 177Z" fill="#C6875D" opacity=".27"/>
+    <path d="M30 173Q40 177 53 181L75 183 69 197Q45 196 19 187Z" fill="url(#qr-cuff)" stroke="#C5A481" stroke-width=".85" stroke-linejoin="round"/>
+    <path d="M25 184Q47 192 70 191" stroke="#C6A381" stroke-width=".75" stroke-opacity=".65" stroke-linecap="round"/>
+    <path d="M33 176L28 187M38 178L33 189" stroke="#523A2B" opacity=".36" stroke-width=".9" stroke-linecap="round"/>
+    <!-- Palm then finger pads naturally curl around the back and right edge. -->
+    <path d="M53 130Q55 113 65 105Q74 99 86 102L99 113Q106 123 102 136Q99 148 89 157L75 169Q67 171 58 165L46 156Z" fill="url(#qr-hand-back)" stroke="#BA835F" stroke-width=".8"/>
+    <path d="M94 81Q99 76 106 78L112 80Q118 82 117 87Q116 92 110 91L100 87Z" fill="url(#qr-hand-back)" stroke="#A97551" stroke-width=".78"/>
+    <path d="M98 93Q103 88 110 90L117 93Q122 96 120 101Q118 105 112 103L103 99Z" fill="url(#qr-hand-back)" stroke="#A97551" stroke-width=".78"/>
+    <path d="M103 105Q108 100 115 103L120 106Q124 111 121 115Q119 118 114 116L108 113Z" fill="url(#qr-hand-back)" stroke="#A97551" stroke-width=".78"/>
+    <path d="M105 118Q110 114 116 117L120 121Q123 125 120 129Q117 132 112 128L108 125Z" fill="url(#qr-hand-back)" stroke="#A97551" stroke-width=".78"/>
+    <path d="M109 81l4 2m0 11 4 3m-1 9 3 3m-3 12 2 2" stroke="#F3CDAA" stroke-width="1" stroke-linecap="round" opacity=".75"/>
+  <!-- Ultra-slim phone: narrow edge, thin bezel, nearly edge-to-edge display. -->
+  <g transform="translate(46 43) rotate(-12 30 60)">
+    <rect x="1.25" y="1.15" width="61" height="118" rx="12.5" fill="url(#qr-phone-edge)" stroke="#A78366" stroke-width=".4"/>
+    <path d="M61.6 24v19M61.6 47v8" stroke="#C7A68A" stroke-width=".65" stroke-linecap="round"/>
+    <rect width="61" height="118" rx="12.5" fill="url(#qr-phone-frame)" stroke="#BAA58F" stroke-width=".6"/>
+    <g transform="translate(2.45 3.6) scale(1.145 1.155)" clip-path="url(#qr-screen-clip)">
+      <rect width="49" height="96" rx="8" fill="url(#qr-screen)"/>
+      <rect x="0" y="0" width="49" height="17" fill="#FFFDF8"/>
+      <path d="M5 10l2.7-2.6M5 10l2.7 2.6" stroke="#78583F" stroke-width="1.2" stroke-linecap="round"/>
+      <text x="25" y="12" fill="#6F5139" font-family="Arial, sans-serif" font-size="6" font-weight="700" text-anchor="middle">Scan to pay</text>
+      <g class="pay-wait"><rect x="5" y="23" width="39" height="47" rx="6" fill="#A18F78" opacity=".13"/>
+      <rect x="10" y="31" width="29" height="29" rx="5" fill="#F8F5ED" opacity=".93"/>
+      <g transform="translate(13 34) scale(.73)" opacity=".65">
+        <use href="#qr-finder"/><use href="#qr-finder" x="20"/><use href="#qr-finder" y="20"/>
+        <path fill="#62452F" d="M14 0h3v8h-3zM14 12h7v6h-7zM0 14h8v3H0zM23 13h8v4h-8zM14 22h5v9h-5zM22 22h9v4h-9zM26 28h5v3h-5z"/>
+      </g>
+      <path d="M8 36v-7h7m19 0h7v7M8 57v7h7m19 0h7v-7" stroke="#6E513D" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <g class="phone-scan"><rect x="8" y="45" width="33" height="2" rx="1" fill="#59CCA2" opacity=".55" filter="url(#qr-glow)"/>
+      <rect x="8" y="45.5" width="33" height="1" rx=".5" fill="#24B986"/></g></g>
+      <g class="pay-wait">
+        <rect x="8" y="77" width="33" height="13" rx="5" fill="url(#qr-brand)"/>
+        <path d="M19 83.5h10" stroke="#FFF4E1" stroke-width="1.4" stroke-linecap="round"/>
+      </g>
+      <g class="pay-success">
+        <circle cx="24.5" cy="45" r="15" fill="#DAEADB"/>
+        <circle cx="24.5" cy="45" r="11.2" fill="#469B71"/>
+        <path class="tick-draw" d="M18.8 45l4.2 4.2 7.3-8.2" stroke="#FFFDF4" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="24.5" y="68" font-family="Arial,sans-serif" font-size="8" font-weight="700" fill="#427955" text-anchor="middle">Paid</text>
+        <rect x="8" y="77" width="33" height="13" rx="5" fill="#438662"/>
+        <text x="24.5" y="85.7" font-family="Arial,sans-serif" font-size="6.5" font-weight="700" fill="#FFFDF4" text-anchor="middle">DONE</text>
+      </g>
+      <path d="M-10 28L34-15H51V4L-10 59Z" fill="#FFF" opacity=".16"/>
+    </g>
+    <circle cx="30.5" cy="6.9" r="1.5" fill="#201B17"/>
+    <circle cx="30.5" cy="6.9" r=".55" fill="#425153"/>
+    <rect x="23" y="112.6" width="15" height="1.1" rx=".55" fill="#66574A" opacity=".58"/>
+  </g>
+
+    <!-- Compact, bent thumb curls over the left bezel. Palm, wrist and other fingers are unchanged. -->
+    <path d="M39.5 155C40.8 146.2 43.2 140.1 47.7 134.8C50.9 131.1 53.4 128.3 56.7 128C60.2 127.6 62.6 130.2 62.2 133.6C61.9 137.4 59 139.4 55.4 141.2C52.6 142.9 50.9 146.3 49.7 150.8C48.2 156.5 43.2 159.8 39.5 155Z" fill="url(#qr-thumb)" mask="url(#qr-thumb-mask)"/>
+    <!-- A subtle contour follows only the surface in contact with the phone. -->
+    <path d="M47.7 134.8C50.9 131.1 53.4 128.3 56.7 128C60.2 127.6 62.6 130.2 62.2 133.6C61.9 137.4 59 139.4 55.4 141.2C53.7 142.2 52.6 143.5 51.7 145.4" stroke="#B9825D" stroke-width=".7" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- A short softly shaded thumbnail, angled along the curled fingertip. -->
+    <path d="M54.7 130.5C56.3 129.1 58.4 129.5 59.5 131C60.4 132.6 59.9 134.2 58.5 135.5L56.5 136.8C55.1 137.7 53.3 136.8 52.9 135C52.6 133.6 53.5 131.9 54.7 130.5Z" fill="url(#qr-nail)" stroke="#DCA783" stroke-width=".32"/>
+    <path d="M55.3 131.2Q56.8 130.3 58 131.4" stroke="#FFE5CC" stroke-width=".65" stroke-linecap="round" opacity=".7"/>
+    <path d="M45.3 145.5Q46.9 146.1 48.4 145.8" stroke="#BD8863" stroke-width=".5" stroke-linecap="round" opacity=".48"/>
+  </g>
+
+
+  <g class="coin-burst" aria-hidden="true">
+    <g transform="translate(171 133)">
+      <g class="coin coin-a"><g transform="rotate(-15) scale(1.05)"><use href="#qr-coin"/></g></g>
+      <g class="coin coin-b"><g transform="rotate(24) scale(.83)"><use href="#qr-coin"/></g></g>
+      <g class="coin coin-c"><g transform="rotate(-25) scale(.65)"><use href="#qr-coin"/></g></g>
+      <g class="coin-spark"><path d="M-27 -95v11m-5.5-5.5h11M49-76v8m-4-4h8" stroke="#F0CF90" stroke-width="1.45" stroke-linecap="round"/><circle cx="17" cy="-99" r="1.4" fill="#E8C47F"/></g>
+    </g>
+  </g>
+
+  </g>
+  <g class="stage-pos" transform="translate(0 10)">
+
+  <ellipse cx="146" cy="178" rx="96" ry="10" fill="#24170F" opacity=".24" filter="url(#pos-shadow)"/>
+  <ellipse cx="168" cy="177" rx="39" ry="4.5" fill="#21160F" opacity=".22"/>
+  
+  <!-- Curled receipt rising from the recessed slot. -->
+  <path d="M141 23Q144 19 149 20L179 21Q183 21 183 26L178 48 143 48Q138 40 141 23Z" fill="#AC987F"/>
+  <path d="M140 20Q142 17 147 18L176 19Q181 19 181 24Q176 37 178 49L144 47Q138 37 140 20Z" fill="url(#pos-paper)" stroke="#FEF6E9" stroke-width=".8"/>
+  <path d="M147 26h22m-24 5h19m-19 5h22m-20 5h13" stroke="#C5B39A" stroke-width=".9" stroke-linecap="round"/>
+  
+  <!-- Sculpted point-of-sale body, drawn as front plane plus side volume. -->
+  <path d="M181 45Q193 47 199 56L207 151Q207 161 197 169L181 181 170 163 177 48Z" fill="url(#pos-side)" stroke="#D4BBA2" stroke-width=".8" stroke-linejoin="round"/>
+  <path d="M198 61l7 88q1 9-6 15" stroke="#7A604C" stroke-opacity=".75" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M132 43L182 44Q191 44 192 54L196 161Q197 172 187 176L141 181Q130 182 125 172L116 63Q114 45 132 43Z" fill="url(#pos-body)" stroke="#FFF7EA" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M120 62l10 108q2 6 9 7" stroke="#FFFDF5" stroke-opacity=".73" stroke-width=".9" stroke-linecap="round"/>
+  <path d="M137 48l40 1q4 0 4 3H134q-1-3 3-4Z" fill="#74634F"/>
+  <path d="M140 49h38" stroke="#3D3227" stroke-width="1" stroke-linecap="round"/>
+  
+  <!-- Dark glass screen with contactless symbol and payment state. -->
+  <g transform="translate(126 57) skewX(3)">
+    <rect width="56" height="49" rx="7" fill="url(#pos-dark)" stroke="#9B856B" stroke-width=".8"/>
+    <rect x="3" y="3" width="50" height="43" rx="5.5" fill="url(#pos-display)"/>
+    <path d="M4 8q0-4 5-4h37L9 46H4Z" fill="#F9F5DC" opacity=".055"/>
+    <g class="pay-wait"><circle cx="28" cy="19" r="10.4" fill="#72C7A0" fill-opacity=".12"/>
+    <g transform="translate(24 14.5) scale(.58)" stroke="#9DE9C5"><use href="#pos-contactless"/></g>
+    <text x="28" y="35.3" font-family="Arial, sans-serif" font-size="7.2" font-weight="700" letter-spacing=".2" fill="#E0F4DC" text-anchor="middle">TAP TO PAY</text>
+    <circle cx="28" cy="41" r="1.15" fill="#7ED6B1"/></g>
+    <g class="pay-success">
+      <circle cx="28" cy="18.5" r="11.3" fill="#4FAD7B" fill-opacity=".25"/>
+      <circle cx="28" cy="18.5" r="8.5" fill="#589E70"/>
+      <path class="tick-draw" d="M24 18.5l2.7 2.7 5.5-6.2" stroke="#FFFDF4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="28" y="35.3" font-family="Arial,sans-serif" font-size="7.5" font-weight="700" letter-spacing=".25" fill="#E1F8DE" text-anchor="middle">PAID</text>
+      <circle cx="28" cy="41" r="1.2" fill="#91E4B6"/>
+    </g>
+  </g>
+  
+  <!-- Recessed keypad and distinct physical keycaps. -->
+  <g transform="translate(132 113) skewX(3)">
+    <rect x="-3" y="-3" width="60" height="53" rx="6" fill="#BEAA90" opacity=".18"/>
+    <use href="#pos-keycap" x="0" y="0"/><use href="#pos-keycap" x="19" y="0"/><use href="#pos-keycap" x="38" y="0"/>
+    <use href="#pos-keycap" x="0" y="13"/><use href="#pos-keycap" x="19" y="13"/><use href="#pos-keycap" x="38" y="13"/>
+    <use href="#pos-keycap" x="0" y="26"/><use href="#pos-keycap" x="19" y="26"/><use href="#pos-keycap" x="38" y="26"/>
+    <g fill="#78634E" font-family="Arial,sans-serif" font-size="5.7" font-weight="700" text-anchor="middle">
+      <text x="8" y="7">1</text><text x="27" y="7">2</text><text x="46" y="7">3</text>
+      <text x="8" y="20">4</text><text x="27" y="20">5</text><text x="46" y="20">6</text>
+      <text x="8" y="33">7</text><text x="27" y="33">8</text><text x="46" y="33">9</text>
+    </g>
+    <rect x="0" y="40" width="16" height="9" rx="2.5" fill="#A6564B" stroke="#DC9D8D" stroke-width=".45"/>
+    <rect x="19" y="40" width="16" height="9" rx="2.5" fill="#CA9A4E" stroke="#F0CE8D" stroke-width=".45"/>
+    <rect x="38" y="40" width="16" height="9" rx="2.5" fill="#518B6C" stroke="#91C4A1" stroke-width=".45"/>
+    <g stroke="#FFF5E8" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 43l4 4m0-4l-4 4M24 45h6M43 45l2 2 4-4"/>
+    </g>
+  </g>
+  <path d="M151 170l21-1" stroke="#987D60" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M152 172l21-1" stroke="#FCF1DF" stroke-width=".7" stroke-linecap="round"/>
+  
+  <!-- Contactless motion arcs sit between the card and its receiving terminal. -->
+  <g class="tap-waves"><g transform="translate(118 79) rotate(-4)" stroke="url(#pos-signal)" stroke-linecap="round" stroke-width="2.15">
+    <path d="M0 0q7 7 0 14" opacity=".95"/>
+    <path d="M5-4q10 11 0 22" opacity=".72"/>
+    <path d="M10-8q14 15 0 30" opacity=".45"/>
+  </g>
+  
+  </g>
+  <!-- Slim contactless card with a fine laminated edge and restrained shadow. -->
+  <g class="card-approach"><g transform="translate(25 63) rotate(-14 52 33)">
+    <rect x="1.2" y="2.1" width="104" height="65.5" rx="6.5" fill="#352315" opacity=".17" filter="url(#pos-card-shadow)"/>
+    <rect x=".45" y=".72" width="104" height="65.5" rx="6.5" fill="url(#pos-card-edge)" stroke="#B2804D" stroke-width=".3"/>
+    <rect width="104" height="65.5" rx="6.5" fill="url(#pos-gold)" stroke="#F6D59C" stroke-width=".55"/>
+    <g clip-path="url(#pos-card-clip)">
+      <path d="M-15 50L61-24 102-14-2 91Z" fill="#FFF2D0" opacity=".12"/>
+      <path d="M55 82Q72 36 114 26M67 81Q84 42 119 37M77 82Q96 48 121 48" stroke="#FFE5B6" stroke-width=".7" opacity=".42"/>
+      <path d="M7 2.6h89" stroke="#FFF0C7" stroke-opacity=".55" stroke-width=".45" stroke-linecap="round"/>
+    </g>
+    <rect x="11" y="19" width="17" height="13.3" rx="3" fill="url(#pos-chip)" stroke="#A67537" stroke-width=".75"/>
+    <path d="M11.5 23.2h5.3l3 2.4-3 2.4h-5.3m16-4.8h-5.3l-2.4 2.4 2.4 2.4h5.3M19.8 19.5v5.6m0 1v5.4" stroke="#A97839" stroke-width=".65" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(76 18) scale(.9)" stroke="#FFF5D7"><use href="#pos-contactless"/></g>
+    <text x="11" y="45" fill="#FFF6E0" font-family="Arial,sans-serif" font-size="8" font-weight="700" letter-spacing=".75">•••• 4821</text>
+    <path d="M11 54h25" stroke="#FFF3D9" stroke-opacity=".7" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="85" cy="50" r="7.1" fill="#F8D08F" fill-opacity=".84"/>
+    <circle cx="93" cy="50" r="7.1" fill="#865736" fill-opacity=".7" stroke="#EAC18B" stroke-width=".45"/>
+  </g>
+  </g>
+
+  <g class="coin-burst" aria-hidden="true">
+    <g transform="translate(162 80)">
+      <g class="coin coin-d"><g transform="rotate(-15) scale(1.05)"><use href="#qr-coin"/></g></g>
+      <g class="coin coin-e"><g transform="rotate(24) scale(.83)"><use href="#qr-coin"/></g></g>
+      <g class="coin coin-f"><g transform="rotate(-25) scale(.65)"><use href="#qr-coin"/></g></g>
+      <g class="coin-spark"><path d="M-31 -49v11m-5.5-5.5h11M49-53v8m-4-4h8" stroke="#F0CF90" stroke-width="1.45" stroke-linecap="round"/><circle cx="17" cy="-67" r="1.4" fill="#E8C47F"/></g>
+    </g>
+  </g>
+
+  </g>
+</svg>
+
+            </div>
+
+            <!-- Smooth S-Curve Wave Split -->
+            <svg class="absolute bottom-0 left-0 right-0 w-full h-[38px]" preserveAspectRatio="none" viewBox="0 0 375 38" fill="none">
+              <path d="M0 24 C 105 46, 255 -4, 375 20 L 375 38 L 0 38 Z" fill="var(--bg-card)" />
+            </svg>
+          </div>
+
+          <!-- Curved Wave Bottom Content Area (Zero Border Seam) -->
+          <div class="flex-1 px-6 pt-3 pb-6 flex flex-col justify-between overflow-y-auto no-scrollbar" style="background: var(--bg-card);">
+
+            <!-- Step 1: Continue with Google -->
+            <div id="auth-google-card" class="space-y-5 my-auto">
+              <div class="text-center space-y-2">
+                <h2 class="text-[27px] font-black tracking-tight leading-tight">
+                  Welcome to <span class="name-display-font" style="color: var(--main-comp);">Tracker</span>
+                </h2>
+                <p class="text-xs app-muted leading-relaxed px-2">
+                  Auto-track expenses, stay on budget &amp; sync to Google Drive.
+                </p>
+              </div>
+
+              <button onclick="showProfileStep()" class="w-full py-3 px-4 rounded-full main-comp-bg font-extrabold text-sm shadow-md flex items-center justify-between">
+                <span class="w-8 h-8 rounded-full bg-white flex items-center justify-center shadow-sm">
+                  <svg width="17" height="17" viewBox="0 0 24 24">
+                    <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
+                    <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
+                  </svg>
+                </span>
+                <span>Continue with Google</span>
+                <span class="w-8 h-8 rounded-full flex items-center justify-center text-sm" style="background: rgba(255,255,255,0.18);">→</span>
+              </button>
+
+              <div class="flex items-center gap-3 px-4 py-1">
+                <div class="h-px flex-1 app-border border-t"></div>
+                <span class="text-[10px] font-extrabold app-muted tracking-widest">OR</span>
+                <div class="h-px flex-1 app-border border-t"></div>
+              </div>
+
+              <button onclick="showProfileStep()" class="w-full py-3.5 rounded-full app-subtle border app-border font-bold text-xs">
+                Use offline without Google
+              </button>
+            </div>
+
+            <!-- Step 2: New User Name & Budget (Pill Inputs) -->
+            <div id="auth-profile-card" class="hidden space-y-4 my-auto">
+              <div class="text-center">
+                <span class="text-[10px] font-extrabold tracking-widest app-muted uppercase">NEW ACCOUNT</span>
+                <h3 class="text-xl font-black mt-0.5">Set Name &amp; Budget</h3>
+              </div>
+
+              <div class="flex items-center gap-3 app-subtle border app-border rounded-full px-4 py-3">
+                <span class="text-sm opacity-75">👤</span>
+                <span class="h-4 w-px app-border border-l"></span>
+                <input type="text" value="Aryan" placeholder="Your first name" class="flex-1 bg-transparent text-sm font-bold outline-none" />
+              </div>
+
+              <div class="flex items-center gap-3 app-subtle border app-border rounded-full px-4 py-3">
+                <span class="text-sm font-black" style="color: var(--main-comp);">₹</span>
+                <span class="h-4 w-px app-border border-l"></span>
+                <input type="text" value="30000" placeholder="Monthly budget" class="flex-1 bg-transparent text-sm font-bold outline-none tabular" />
+              </div>
+
+              <div class="grid grid-cols-3 gap-2 text-xs font-bold">
+                <div class="app-subtle border app-border rounded-full py-2 text-center">₹15k</div>
+                <div class="app-subtle border app-border rounded-full py-2 text-center">₹30k</div>
+                <div class="app-subtle border app-border rounded-full py-2 text-center">₹50k</div>
+              </div>
+
+              <button onclick="toggleAuthPreview()" class="w-full py-3.5 px-4 rounded-full main-comp-bg font-extrabold text-sm shadow-md flex items-center justify-between">
+                <span class="w-7"></span>
+                <span>Continue</span>
+                <span class="w-7 h-7 rounded-full flex items-center justify-center text-sm" style="background: rgba(255,255,255,0.18);">→</span>
+              </button>
+            </div>
+
+            <p class="text-[11px] app-muted text-center pt-2">100% private • Syncs to your own Google Drive</p>
+          </div>
+        </div>
+
+        <!-- MODERN BRANDED FLOATING TOP NAVBAR -->
+        <div id="top-sticky" class="floating-header px-4 pt-3 pb-2.5">
+          <div class="flex items-center justify-between text-[11px] font-semibold mb-2.5 px-2">
+            <span>12:29</span>
+            <div class="w-20 h-5 bg-[#111111] rounded-full"></div>
+            <div class="flex items-center gap-1.5">
+              <svg class="w-3.5 h-3.5 shrink-0" fill="currentColor" viewBox="0 0 24 24"><path d="M2 20h20v-2H2v2zm2-4h16v-2H4v2zm3-4h10v-2H7v2zm4-4h2V6h-2v2z"/></svg>
+              <div class="w-5 h-2.5 border border-current rounded-sm p-[1px]"><div class="w-3.5 h-full bg-current rounded-[1px]"></div></div>
+            </div>
+          </div>
+
+          <!-- Branded Pill Header -->
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-2xl main-comp-bg flex items-center justify-center shadow-sm">
+                <span class="text-sm font-black">₹</span>
+              </div>
+              <div>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-sm font-black tracking-tight">Tracker</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button class="w-9 h-9 rounded-2xl app-card flex items-center justify-center shadow-sm" title="Settings">
+                <svg class="w-4 h-4" style="color: var(--main-comp);" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09c-.658.003-1.25.396-1.51 1z"/></svg>
+              </button>
+              <button onclick="toggleDarkMode()" class="w-9 h-9 rounded-2xl app-card flex items-center justify-center shadow-sm" title="Toggle Dark/Light">
+                <svg id="phone-mode-icon" class="w-4 h-4" style="color: var(--main-comp);" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SCROLLABLE CONTENT -->
+        <div id="dash-scroll" onscroll="handleDashScroll()" class="h-full overflow-y-auto no-scrollbar pt-[96px] pb-28">
+
+          <!-- BIG BOLD EDITORIAL GREETING -->
+          <div id="greeting-wrap" class="px-5 pt-4 pb-7 transition-transform duration-75">
+            <div class="flex items-baseline gap-2">
+              <span class="text-base font-semibold app-muted">Hello,</span>
+              <h1 class="name-display-font text-[42px] font-bold leading-none" style="color: var(--main-comp);">Aryan.</h1>
+            </div>
+            <p class="text-[13px] font-semibold app-muted mt-2.5">
+              Good afternoon • <span class="font-extrabold" style="color: var(--income-text);">₹11,550</span> left in your budget
+            </p>
+          </div>
+
+          <!-- ROUNDED-UP NATIVE SHEET CONTAINER -->
+          <div class="app-card rounded-[30px] border app-border mx-2.5 mb-2 px-4 pt-5 pb-5 space-y-4">
+
+            <!-- Period Switcher -->
+            <div class="app-subtle p-1 rounded-2xl grid grid-cols-4 gap-1 text-xs font-bold">
+              <button class="py-1.5 rounded-xl app-muted">Daily</button>
+              <button class="py-1.5 rounded-xl app-muted">Weekly</button>
+              <button class="py-1.5 rounded-xl main-comp-bg shadow-sm">Monthly</button>
+              <button class="py-1.5 rounded-xl app-muted">Custom</button>
+            </div>
+
+            <!-- Big Typography Hero Spend Card -->
+            <div class="main-comp-bg rounded-[28px] p-5 shadow-md space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--hero-sub);">DECEMBER SPENT</span>
+                <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular" style="background: var(--hero-chip);">62% used</span>
+              </div>
+              <div class="text-[38px] font-black tracking-tight tabular leading-none">₹18,450</div>
+              <div class="w-full h-2 rounded-full overflow-hidden" style="background: var(--hero-chip);">
+                <div class="h-full rounded-full" style="width: 62%; background: var(--main-comp-text);"></div>
+              </div>
+              <div class="pt-3 flex gap-2.5 text-xs" style="border-top: 1px solid var(--hero-divider);">
+                <div class="flex-1 flex items-center gap-2 rounded-xl px-2.5 py-2" style="background: var(--hero-chip);">
+                  <div class="w-6 h-6 rounded-lg bg-[#10B981] text-white flex items-center justify-center text-xs font-bold">↓</div>
+                  <div>
+                    <p class="text-[10px]" style="color: var(--hero-sub);">Income</p>
+                    <p class="font-extrabold tabular">₹65,000</p>
+                  </div>
+                </div>
+                <div class="flex-1 flex items-center gap-2 rounded-xl px-2.5 py-2" style="background: var(--hero-chip);">
+                  <div class="w-6 h-6 rounded-lg bg-[#F59E0B] text-white flex items-center justify-center text-xs font-bold">💼</div>
+                  <div>
+                    <p class="text-[10px]" style="color: var(--hero-sub);">Saved</p>
+                    <p class="font-extrabold tabular">₹46,550</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Multicolor Spending Trend Card -->
+            <div class="app-subtle rounded-[24px] p-4 border app-border">
+              <div class="flex items-center justify-between mb-3">
+                <div class="flex items-center gap-2">
+                  <div class="w-7 h-7 rounded-lg bg-[#0EA5E9]/15 text-[#0EA5E9] flex items-center justify-center text-xs font-bold">↗</div>
+                  <div>
+                    <h3 class="text-sm font-extrabold tracking-tight leading-tight">Spending Trend</h3>
+                    <p class="text-[11px] app-muted leading-tight">Expense per period</p>
+                  </div>
+                </div>
+                <span class="text-[11px] font-bold px-2.5 py-1 rounded-xl app-card text-[#0EA5E9]">11 txns</span>
+              </div>
+              <div class="h-28 flex items-end justify-between gap-2 pt-2">
+                <div class="flex-1 flex flex-col items-center gap-1">
+                  <span class="text-[10px] font-bold tabular">₹7.3k</span>
+                  <div class="w-full max-w-[26px] h-16 rounded-t-xl bg-[#F97316]"></div>
+                  <span class="text-[10px] font-semibold app-muted">W1</span>
+                </div>
+                <div class="flex-1 flex flex-col items-center gap-1">
+                  <span class="text-[10px] font-bold tabular">₹6.4k</span>
+                  <div class="w-full max-w-[26px] h-14 rounded-t-xl bg-[#0EA5E9]"></div>
+                  <span class="text-[10px] font-semibold app-muted">W2</span>
+                </div>
+                <div class="flex-1 flex flex-col items-center gap-1">
+                  <span class="text-[10px] font-bold tabular">₹4.8k</span>
+                  <div class="w-full max-w-[26px] h-10 rounded-t-xl bg-[#10B981]"></div>
+                  <span class="text-[10px] font-semibold app-muted">W3</span>
+                </div>
+                <div class="flex-1 flex flex-col items-center gap-1">
+                  <span class="text-[10px] font-bold app-muted tabular">₹0</span>
+                  <div class="w-full max-w-[26px] h-1.5 rounded-t-xl app-card"></div>
+                  <span class="text-[10px] font-semibold app-muted">W4</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Today's Transactions -->
+            <div class="app-subtle rounded-[24px] p-4 border app-border space-y-2.5">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-extrabold tracking-tight">Today</h3>
+                <span class="text-xs font-extrabold px-2 py-0.5 rounded-lg app-card tabular" style="color: var(--expense-text);">-₹840</span>
+              </div>
+              <div class="flex items-center justify-between py-1">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-9 h-9 rounded-xl bg-[#F97316]/15 flex items-center justify-center text-base">🍔</div>
+                  <div>
+                    <p class="text-xs font-bold">Morning Espresso</p>
+                    <p class="text-[11px] app-muted">Food • UPI</p>
+                  </div>
+                </div>
+                <span class="text-xs font-extrabold tabular" style="color: var(--expense-text);">-₹180</span>
+              </div>
+              <div class="flex items-center justify-between py-1">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-9 h-9 rounded-xl bg-[#0EA5E9]/15 flex items-center justify-center text-base">🚕</div>
+                  <div>
+                    <p class="text-xs font-bold">Auto Rickshaw</p>
+                    <p class="text-[11px] app-muted">Transport • Cash</p>
+                  </div>
+                </div>
+                <span class="text-xs font-extrabold tabular" style="color: var(--expense-text);">-₹120</span>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- FLOATING ROUNDED PILL BOTTOM DOCK -->
+        <div class="floating-dock px-3 py-2 flex items-center justify-between">
+          <button class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[10px] font-extrabold" style="background: rgba(92,58,33,0.12); color: var(--main-comp);">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+            <span>Home</span>
+          </button>
+          <button class="flex flex-col items-center gap-0.5 px-2.5 py-1 text-[10px] font-semibold app-muted">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+            <span>Calendar</span>
+          </button>
+          <button class="w-11 h-11 rounded-2xl shadow-md flex items-center justify-center main-comp-bg">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button class="flex flex-col items-center gap-0.5 px-2.5 py-1 text-[10px] font-semibold app-muted">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M11 3v18M18 9v12M4 14v7"/></svg>
+            <span>Category</span>
+          </button>
+          <button class="flex flex-col items-center gap-0.5 px-2.5 py-1 text-[10px] font-semibold app-muted">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+        </div>
+
+        <!-- Blurred Quick Log Popup -->
+        <div id="shortcut-popup" class="hidden absolute inset-0 bg-black/25 backdrop-blur-sm z-40 flex items-center justify-center p-5">
+          <div class="w-full app-card rounded-3xl p-4 space-y-3 shadow-2xl">
+            <div class="flex items-center justify-between">
+              <p class="text-sm font-extrabold">Enter the amount</p>
+              <button onclick="closeShortcutPopup()" class="w-7 h-7 rounded-full app-subtle app-muted text-xs font-bold">✕</button>
+            </div>
+            <input type="number" value="150" class="w-full text-3xl font-extrabold text-center app-subtle border app-border rounded-2xl py-2.5 focus:outline-none" style="color: var(--text-primary);" />
+            <p class="text-[11px] font-bold app-muted text-center">Payment Mode</p>
+            <div class="grid grid-cols-3 gap-2 text-xs font-bold">
+              <button onclick="closeShortcutPopup()" class="py-2.5 rounded-xl app-subtle border app-border">📱 UPI</button>
+              <button onclick="closeShortcutPopup()" class="py-2.5 rounded-xl app-subtle border app-border">💵 Cash</button>
+              <button onclick="closeShortcutPopup()" class="py-2.5 rounded-xl app-subtle border app-border">💳 Card</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- Right: Changes Summary -->
+    <div class="lg:col-span-7 space-y-5">
+      <div class="bg-white border border-gray-300 rounded-2xl p-6 shadow-sm space-y-3">
+        <h2 class="text-base font-extrabold text-gray-900">Modern Navbar &amp; Background Upgrade</h2>
+        <ul class="text-sm text-gray-700 space-y-2">
+          <li>• <strong>Branded Top Navbar:</strong> `₹` Brown/Beige brand badge + `Tacker` + green `Offline • INR` indicator on the left, warm amber theme button + vibrant emerald **`⚡ Quick`** pill on the right.</li>
+          <li>• <strong>Floating Pill Bottom Dock:</strong> Elevated rounded-pill dock (`border-radius: 26px`) with active tab highlight pill and a vibrant emerald **`+`** action button.</li>
+          <li>• <strong>Warm Modern Canvas:</strong> Warm alabaster-sand gradient (`#EDE7DD` → `#F4F1EC`) in Light Mode and deep `#050505` in Dark Mode—vibrant yet clean and professional.</li>
+        </ul>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    let isDark = false;
+
+    function toggleDarkMode() {
+      isDark = !isDark;
+      document.getElementById('phone-frame').classList.toggle('dark-mode', isDark);
+      const sunSvg = '<circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>';
+      const moonSvg = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+      document.getElementById('phone-mode-icon').innerHTML = isDark ? sunSvg : moonSvg;
+    }
+
+    function handleDashScroll() {
+      const sc = document.getElementById('dash-scroll').scrollTop;
+      document.getElementById('top-sticky').classList.toggle('scrolled', sc > 8);
+      const progress = Math.min(1, sc / 80);
+      const g = document.getElementById('greeting-wrap');
+      g.style.opacity = String(1 - progress * 0.88);
+      g.style.transform = `translateY(${-progress * 14}px) scale(${1 - progress * 0.06})`;
+    }
+
+    let showingAuth = true;
+
+    function toggleAuthPreview() {
+      showingAuth = !showingAuth;
+      if (showingAuth) {
+        document.getElementById('auth-google-card').classList.remove('hidden');
+        document.getElementById('auth-profile-card').classList.add('hidden');
+      }
+      document.getElementById('auth-view').classList.toggle('hidden', !showingAuth);
+      document.getElementById('view-toggle-btn').textContent = showingAuth ? 'Show Dashboard' : 'Show Login';
+    }
+
+    function showProfileStep() {
+      document.getElementById('auth-google-card').classList.add('hidden');
+      document.getElementById('auth-profile-card').classList.remove('hidden');
+    }
+
+    function openShortcutPopup() { document.getElementById('shortcut-popup').classList.remove('hidden'); }
+    function closeShortcutPopup() { document.getElementById('shortcut-popup').classList.add('hidden'); }
+  </script>
+</body>
+</html>
