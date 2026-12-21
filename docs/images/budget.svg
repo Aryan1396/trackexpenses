@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="260" viewBox="0 0 1080 260" role="img" aria-labelledby="title">
+<title id="title">Tracker · December example. ₹13,504 spent out of ₹25,000. ₹11,496 left.</title>
+<style>
+text{font-family:Arial,sans-serif;fill:#fff8ef}
+.small{font-size:16px;letter-spacing:3px;font-weight:bold;fill:#edd0ab}
+.bar{animation:fill 7s ease-in-out infinite}
+@keyframes fill{0%{stroke-dashoffset:250}25%,100%{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:reduce){.bar{animation:none}}
+</style>
+<rect width="1080" height="260" fill="#5c3a21" rx="30"/>
+<g fill="none" stroke="#edd0ab" opacity=".13" stroke-width="2">
+<circle cx="446" cy="300" r="138"/><circle cx="446" cy="300" r="154"/><circle cx="446" cy="300" r="170"/><circle cx="446" cy="300" r="186"/><circle cx="446" cy="300" r="202"/><circle cx="446" cy="300" r="218"/>
+</g>
+<text x="48" y="56" class="small">PERSONAL FINANCE</text>
+<text x="44" y="147" style="font:bold 90px Georgia,serif">Tracker.</text>
+<text x="49" y="205" font-size="24">What’s left this month?</text>
+<rect x="518" y="24" width="538" height="212" rx="22" fill="#f4f1ec"/>
+<g transform="translate(556 0)">
+<text y="69" style="fill:#635b53;font-size:16px;letter-spacing:2px;font-weight:bold">DECEMBER   /   SAMPLE BUDGET</text>
+<text y="127" style="fill:#5c3a21;font-size:46px;font-weight:bold">₹11,496 left</text>
+<path d="M7 157H455" stroke="#e2ddd4" stroke-width="14" stroke-linecap="round"/>
+<path class="bar" d="M7 157H249" stroke="#5c3a21" stroke-width="14" stroke-linecap="round" stroke-dasharray="250"/>
+<text y="202" style="fill:#635b53;font-size:20px">₹13,504 spent</text>
+<text x="462" y="202" text-anchor="end" style="fill:#635b53;font-size:20px">₹25,000 budget</text>
+</g></svg>
