@@ -773,6 +773,14 @@ function TackerAppContent() {
         onClose={() => setEditingTxn(null)}
         onSave={async (id, data) => {
           await updateTransaction(id, data);
+          if (
+            editingTxn &&
+            data.type === 'expense' &&
+            data.categoryId !== editingTxn.categoryId &&
+            data.note.trim()
+          ) {
+            await saveMerchantRule(data.note, data.categoryId);
+          }
           await refreshData();
           autoBackupIfSignedIn();
         }}

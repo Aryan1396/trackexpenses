@@ -1,25 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="260" viewBox="0 0 1080 260" role="img" aria-labelledby="title">
-<title id="title">Tracker · December example. ₹13,504 spent out of ₹25,000. ₹11,496 left.</title>
-<style>
-text{font-family:Arial,sans-serif;fill:#fff8ef}
-.small{font-size:16px;letter-spacing:3px;font-weight:bold;fill:#edd0ab}
-.bar{animation:fill 7s ease-in-out infinite}
-@keyframes fill{0%{stroke-dashoffset:250}25%,100%{stroke-dashoffset:0}}
-@media(prefers-reduced-motion:reduce){.bar{animation:none}}
+<title id="title">Tracker · Auto-track payments from UPI alerts and bank SMS</title>
+<style>text{font-family:Arial,sans-serif;fill:#fff8ef}
+@keyframes reveal{0%,100%{opacity:.35}15%,85%{opacity:1}}
+@media(prefers-reduced-motion:no-preference){.row{animation:reveal 6s infinite}}
 </style>
 <rect width="1080" height="260" fill="#5c3a21" rx="30"/>
 <g fill="none" stroke="#edd0ab" opacity=".13" stroke-width="2">
 <circle cx="446" cy="300" r="138"/><circle cx="446" cy="300" r="154"/><circle cx="446" cy="300" r="170"/><circle cx="446" cy="300" r="186"/><circle cx="446" cy="300" r="202"/><circle cx="446" cy="300" r="218"/>
 </g>
-<text x="48" y="56" class="small">PERSONAL FINANCE</text>
-<text x="44" y="147" style="font:bold 90px Georgia,serif">Tracker.</text>
-<text x="49" y="205" font-size="24">What’s left this month?</text>
+<text x="48" y="53" style="letter-spacing:3px;fill:#edd0ab;font-size:17px;font-weight:bold">TRACKER   /   ANDROID</text>
+<text x="44" y="124" style="font:bold 62px Georgia,serif">Auto-track</text>
+<text x="44" y="186" style="font:bold 62px Georgia,serif">payments.</text>
+<text x="48" y="229" font-size="22">UPI alerts and bank SMS</text>
 <rect x="518" y="24" width="538" height="212" rx="22" fill="#f4f1ec"/>
-<g transform="translate(556 0)">
-<text y="69" style="fill:#635b53;font-size:16px;letter-spacing:2px;font-weight:bold">DECEMBER   /   SAMPLE BUDGET</text>
-<text y="127" style="fill:#5c3a21;font-size:46px;font-weight:bold">₹11,496 left</text>
-<path d="M7 157H455" stroke="#e2ddd4" stroke-width="14" stroke-linecap="round"/>
-<path class="bar" d="M7 157H249" stroke="#5c3a21" stroke-width="14" stroke-linecap="round" stroke-dasharray="250"/>
-<text y="202" style="fill:#635b53;font-size:20px">₹13,504 spent</text>
-<text x="462" y="202" text-anchor="end" style="fill:#635b53;font-size:20px">₹25,000 budget</text>
-</g></svg>
+<path d="M566 68V192" stroke="#dcc7ae" stroke-width="3"/>
+<g class="row" style="animation-delay:0.0s" transform="translate(566 68)"><circle r="16" fill="#5c3a21"/><path d="M-7 0L-2 5L7 -5" stroke="#fff8ef" stroke-width="3" fill="none"/><text x="34" y="8" style="fill:#635b53;font-size:23px">UPI payment</text><text x="454" text-anchor="end" y="8" style="font-weight:bold;fill:#5c3a21;font-size:26px">₹180</text></g>
+<g class="row" style="animation-delay:0.6s" transform="translate(566 130)"><circle r="16" fill="#5c3a21"/><path d="M-7 0L-2 5L7 -5" stroke="#fff8ef" stroke-width="3" fill="none"/><text x="34" y="8" style="fill:#635b53;font-size:23px">Category matched</text><text x="454" text-anchor="end" y="8" style="font-weight:bold;fill:#5c3a21;font-size:26px">Food</text></g>
+<g class="row" style="animation-delay:1.2s" transform="translate(566 192)"><circle r="16" fill="#5c3a21"/><path d="M-7 0L-2 5L7 -5" stroke="#fff8ef" stroke-width="3" fill="none"/><text x="34" y="8" style="fill:#635b53;font-size:23px">Budget left</text><text x="454" text-anchor="end" y="8" style="font-weight:bold;fill:#5c3a21;font-size:26px">₹11,496</text></g>
+</svg>

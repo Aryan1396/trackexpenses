@@ -1,20 +1,53 @@
 <a id="top"></a>
-![Tracker — ₹11,496 left from a sample ₹25,000 monthly budget](docs/images/budget.svg)
+![Tracker — Auto-track payments from UPI alerts and bank SMS](docs/images/budget.svg)
 
 <div align="center">
 
-**Log cash, card and UPI expenses in one place. See what’s left before your next purchase.**
+**Auto-track payments from UPI notifications and bank SMS on Android.**
 
-[See the app](#screens) · [How it works](#flow) · [Run locally](#setup) · [Meet the developer](#author)
+[How auto-tracking works](#flow) · [See the app](#screens) · [Run locally](#setup) · [Meet the developer](#author)
 
 [![Android APK](https://img.shields.io/badge/Download_Android_APK-5C3A21?style=for-the-badge&logo=android&logoColor=FFF8EF)](https://github.com/Aryan1396/trackexpenses/raw/HEAD/Tracker.apk)
 [![License](https://img.shields.io/badge/License-MIT-F4E4D1?style=for-the-badge&labelColor=635B53)](LICENSE)
 
 </div>
 
-## Why Tracker?
+Pay for coffee with Google Pay, PhonePe or Paytm. With access enabled, Tracker reads supported payment alerts on your phone, matches the merchant to a category and updates your budget. **No need to type the amount again.**
 
-A bank statement misses cash purchases. A payment history tells you what you paid, but leaves you to work out what you can still spend. Tracker brings those purchases into one monthly budget and shows which categories are using it up.
+<a id="flow"></a>
+
+## From payment to budget
+
+```mermaid
+flowchart TD
+    A["UPI notification"] --> C["Detect expense on device"]
+    B["Bank debit SMS"] --> C
+    C --> D{"Category matched?"}
+    D -->|Yes| E["Auto-log expense"]
+    D -->|No| F["Pending review"]
+    F -->|Approve| G["Save category choice"]
+    G --> H["Update budget and charts"]
+    E --> H
+    classDef coffee fill:#5C3A21,color:#FFF8EF,stroke:#5C3A21
+    classDef cream fill:#F4F1EC,color:#181411,stroke:#E2DDD4
+    classDef sand fill:#F4E4D1,color:#5C3A21,stroke:#EDD0AB
+    class E,H coffee
+    class A,B,G cream
+    class C,D,F sand
+```
+
+**₹180 for coffee** · When Tracker recognizes the payment as **Food**, your remaining budget drops from **₹11,676 to ₹11,496**. Unmatched payments stay in **Pending** until you approve or dismiss them. Tracker can remember your category choice for future matches.
+
+<details>
+<summary><b>Enable automatic tracking on Android</b></summary>
+
+- **UPI alerts** · In Notification Access, enable **Tracker Auto-Pay Reader**.
+- **Bank messages** · Allow **SMS Auto-Pay Reader** to read debit messages on your device.
+- **Cash or missed alerts** · Use Quick Log. With the shortcut enabled, double-shake your phone to open it.
+
+Automatic capture depends on the permissions you grant and the alert format your bank or payment app sends.
+
+</details>
 
 <a id="screens"></a>
 
@@ -25,35 +58,6 @@ A bank statement misses cash purchases. A payment history tells you what you pai
 | [![Home showing the remaining budget](docs/images/home.png)](docs/images/home.png) | [![December expense calendar](docs/images/calendar.png)](docs/images/calendar.png) | [![Expenses by category](docs/images/analytics.png)](docs/images/analytics.png) |
 
 <sub>Tap a screen to enlarge. Web previews of the React Native components use sample transactions.</sub>
-
-<a id="flow"></a>
-
-## How a quick entry becomes an expense
-
-Double-shake your phone with the shortcut enabled to open Quick Log. Choose a category or let Tracker check the merchant and note. Entries it can’t classify wait for your review.
-
-```mermaid
-flowchart TD
-    A["Quick Log"] --> B{"Category selected or matched?"}
-    B -->|Yes| C["Save expense"]
-    B -->|No| D["Pending review"]
-    D -->|Choose category| C
-    D -->|Dismiss| E["Leave out of totals"]
-    C --> F["Refresh budget, calendar and charts"]
-    classDef coffee fill:#5C3A21,color:#FFF8EF,stroke:#5C3A21
-    classDef cream fill:#F4F1EC,color:#181411,stroke:#E2DDD4
-    classDef sand fill:#F4E4D1,color:#5C3A21,stroke:#EDD0AB
-    class A,F coffee
-    class C,E cream
-    class B,D sand
-```
-
-<details>
-<summary><b>Try an example · Where does a ₹180 café payment go?</b></summary>
-
-Enter ₹180 with the note `coffee`. If Tracker matches **Food**, it saves the expense and reduces your remaining budget by ₹180. An unfamiliar note with no match stays in **Pending** until you approve or dismiss it.
-
-</details>
 
 <details>
 <summary><b>Where is my data stored?</b></summary>
@@ -96,7 +100,7 @@ npm run android
 
 ### Built by [Aryan Patel](https://github.com/Aryan1396)
 
-What would make it easier to track your daily spending?
+Which payment app should Tracker support next?
 
 [![Suggest a feature](https://img.shields.io/badge/Suggest_a_feature-5C3A21?style=for-the-badge&logo=github&logoColor=FFF8EF)](https://github.com/Aryan1396/trackexpenses/issues/new?title=Feature%20request%3A%20)
 [![Report a bug](https://img.shields.io/badge/Report_a_bug-F4E4D1?style=for-the-badge)](https://github.com/Aryan1396/trackexpenses/issues/new?title=Bug%3A%20)

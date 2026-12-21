@@ -181,6 +181,16 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   ],
 };
 
+// These exact merchant phrases resolve cases where a short brand keyword is
+// shared by multiple businesses (for example, Swiggy Food vs Instamart).
+const PRECISE_MERCHANT_ALIASES: { merchant: string; category: string }[] = [
+  { merchant: 'swiggy instamart', category: 'groceries' },
+  { merchant: 'instamart', category: 'groceries' },
+  { merchant: 'amazon fresh', category: 'groceries' },
+  { merchant: 'amazonupi', category: 'shopping' },
+  { merchant: 'uber eats', category: 'food' },
+];
+
 export function normalizeMerchantKey(raw: string): string {
   return raw
     .toLowerCase()
@@ -194,6 +204,19 @@ export interface AutoCategoryMatch {
   matched: boolean;
 }
 
+function containsPhrase(text: string, phrase: string): boolean {
+  const normalizedText = normalizeMerchantKey(text);
+  const normalizedPhrase = normalizeMerchantKey(phrase);
+  return Boolean(normalizedPhrase) && ` ${normalizedText} `.includes(` ${normalizedPhrase} `);
+}
+
+function findUniqueCategoryId(categoryNames: string[], categories: Category[]): number | null {
+  const matches = categories.filter((category) =>
+    categoryNames.includes(normalizeMerchantKey(category.name))
+  );
+  return matches.length === 1 ? matches[0].id : null;
+}
+
 export function resolveAutoCategoryMatch(
   merchantHint: string,
   note: string,
@@ -202,48 +225,71 @@ export function resolveAutoCategoryMatch(
 ): AutoCategoryMatch {
   if (categories.length === 0) return { categoryId: null, matched: false };
 
-  const combined = `${note} ${merchantHint}`.toLowerCase();
   const normNote = normalizeMerchantKey(note);
+  const normalizedMerchantHint = normalizeMerchantKey(merchantHint);
+  const meaningfulNote = normNote.length >= 2 && !['auto logged', 'bank debit', 'unknown merchant'].includes(normNote);
+  const merchantText = meaningfulNote ? normNote : normalizedMerchantHint;
+  const allMerchantText = `${normNote} ${normalizedMerchantHint}`.trim();
 
   // 1. Check learned merchant rules from SQLite
-  if (normNote && normNote !== 'auto logged') {
+  if (meaningfulNote) {
     const exact = learnedRules.get(normNote);
     if (exact && categories.some((c) => c.id === exact)) {
       return { categoryId: exact, matched: true };
     }
-    for (const [key, catId] of learnedRules.entries()) {
-      if (key.length >= 3 && combined.includes(key) && categories.some((c) => c.id === catId)) {
-        return { categoryId: catId, matched: true };
-      }
-    }
   }
 
-  // 2. Check direct category name match (works for custom categories too!)
-  for (const cat of categories) {
-    const catName = cat.name.toLowerCase().trim();
-    if (catName.length >= 3 && combined.includes(catName)) {
-      return { categoryId: cat.id, matched: true };
-    }
+  // Learned rules can match a merchant embedded in a bank's longer descriptor,
+  // but token boundaries prevent short names matching unrelated words.
+  const learnedMatches = Array.from(learnedRules.entries())
+    .filter(([key, catId]) =>
+      key.length >= 3 &&
+      containsPhrase(allMerchantText, key) &&
+      categories.some((category) => category.id === catId)
+    )
+    .map(([, catId]) => catId);
+  const uniqueLearnedMatches = [...new Set(learnedMatches)];
+  if (uniqueLearnedMatches.length === 1) {
+    return { categoryId: uniqueLearnedMatches[0], matched: true };
+  }
+  if (uniqueLearnedMatches.length > 1) {
+    return { categoryId: null, matched: false };
   }
 
-  // 3. Check keyword dictionary against existing categories
-  for (const cat of categories) {
-    const key = cat.name.toLowerCase().trim();
-    const keywords = CATEGORY_KEYWORDS[key];
-    if (keywords && keywords.some((kw) => combined.includes(kw))) {
-      return { categoryId: cat.id, matched: true };
-    }
+  // Resolve known multi-word merchants before their broader brand keywords.
+  const preciseMatches = PRECISE_MERCHANT_ALIASES
+    .filter((alias) => containsPhrase(allMerchantText, alias.merchant))
+    .map((alias) => alias.category);
+  const uniquePreciseMatches = [...new Set(preciseMatches)];
+  if (uniquePreciseMatches.length > 0) {
+    const preciseCategoryId = findUniqueCategoryId(uniquePreciseMatches, categories);
+    return preciseCategoryId !== null
+      ? { categoryId: preciseCategoryId, matched: true }
+      : { categoryId: null, matched: false };
   }
 
-  // 4. Also check if any keyword bucket matches a category with a partial name
-  for (const [bucket, keywords] of Object.entries(CATEGORY_KEYWORDS)) {
-    if (keywords.some((kw) => combined.includes(kw))) {
-      const target = categories.find((c) => c.name.toLowerCase().includes(bucket));
-      if (target) return { categoryId: target.id, matched: true };
-    }
+  // Match complete category names and curated keywords against the merchant
+  // label only. Do not classify from unrelated bank boilerplate in the SMS.
+  const namedCategories = categories
+    .filter((category) => containsPhrase(merchantText, category.name))
+    .map((category) => category.id);
+  const uniqueNamedCategories = [...new Set(namedCategories)];
+  if (uniqueNamedCategories.length === 1) {
+    return { categoryId: uniqueNamedCategories[0], matched: true };
+  }
+  if (uniqueNamedCategories.length > 1) {
+    return { categoryId: null, matched: false };
   }
 
-  // 5. Unidentified — do NOT guess or auto-save; hold in Pending List for user approval
+  const keywordCategoryNames = Object.entries(CATEGORY_KEYWORDS)
+    .filter(([, keywords]) => keywords.some((keyword) => containsPhrase(merchantText, keyword)))
+    .map(([categoryName]) => categoryName);
+  const keywordCategoryId = findUniqueCategoryId([...new Set(keywordCategoryNames)], categories);
+  if (keywordCategoryId !== null) {
+    return { categoryId: keywordCategoryId, matched: true };
+  }
+
+  // Unidentified or ambiguous merchants stay in Pending for user approval.
   return { categoryId: null, matched: false };
 }
 

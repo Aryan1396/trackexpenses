@@ -1,6 +1,6 @@
 {
   "name": "trackexpenses",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "main": "index.ts",
   "dependencies": {
     "@expo-google-fonts/playfair-display": "^0.4.2",

@@ -324,7 +324,16 @@ export async function saveMerchantRule(merchantKey: string, categoryId: number):
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!cleaned || cleaned.length < 3 || cleaned === 'auto logged' || cleaned === 'quick log') {
+  const genericLabels = new Set([
+    'auto logged',
+    'quick log',
+    'bank debit',
+    'unknown merchant',
+    'upi payment',
+    'card payment',
+    'transaction',
+  ]);
+  if (!cleaned || cleaned.length < 3 || genericLabels.has(cleaned)) {
     return;
   }
   const db = await getDb();

@@ -129,7 +129,8 @@ test('Auto-category matcher routes known merchants accurately', () => {
   const emptyRules = new Map<string, number>();
   const cases: Array<[string, string, number]> = [
     ['Paid ₹340 to Zomato via UPI', 'Zomato', 1],
-    ['Rs. 199 spent at Swiggy Instamart', 'Swiggy', 1],
+    ['Paid ₹250 to Swiggy via UPI', 'Swiggy', 1],
+    ['Rs. 199 spent at Swiggy Instamart', 'Swiggy Instamart', 6],
     ['₹280 paid to Starbucks Coffee', 'Starbucks', 1],
     ['INR 1,240.00 debited for DMart Ready', 'DMart', 6],
     ['Paid ₹450 to BigBasket', 'BigBasket', 6],
