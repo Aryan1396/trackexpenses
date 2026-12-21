@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   AppState,
+  DeviceEventEmitter,
   Linking,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -47,7 +48,10 @@ import { FONTS } from './src/theme/fonts';
 import { AppSettings, Category, EntryType, PendingTransaction, ScreenTab, Transaction } from './src/types';
 import { useDoubleShake } from './src/hooks/useDoubleShake';
 import {
+  canDrawOverlays,
   consumePendingQuickTransactions,
+  hasSmsPermissions,
+  isNotificationListenerEnabled,
   startNativeGestureService,
   syncOverlayConfig,
   syncPendingCount,
@@ -63,6 +67,7 @@ import { QuickAddModal } from './src/components/QuickAddModal';
 import { NewCategoryModal } from './src/components/NewCategoryModal';
 import { ShortcutPopupModal } from './src/components/ShortcutPopupModal';
 import { EditRemarkModal } from './src/components/EditRemarkModal';
+import { ThemedDialogModal, ThemedDialogState } from './src/components/ThemedDialogModal';
 
 function TackerAppContent() {
   const insets = useSafeAreaInsets();
@@ -90,12 +95,33 @@ function TackerAppContent() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
+  const [permsGranted, setPermsGranted] = useState(Platform.OS !== 'android');
+
+  const checkAllPermissions = useCallback(async () => {
+    if (Platform.OS !== 'android') {
+      setPermsGranted(true);
+      return true;
+    }
+    const [o, s, n] = await Promise.all([
+      canDrawOverlays(),
+      hasSmsPermissions(),
+      isNotificationListenerEnabled(),
+    ]);
+    const ok = o && s && n;
+    setPermsGranted(ok);
+    return ok;
+  }, []);
 
   const [addVisible, setAddVisible] = useState(false);
   const [addInitialType, setAddInitialType] = useState<EntryType>('expense');
   const [newCatVisible, setNewCatVisible] = useState(false);
   const [shortcutVisible, setShortcutVisible] = useState(false);
   const [editingTxn, setEditingTxn] = useState<Transaction | null>(null);
+  const [dialog, setDialog] = useState<ThemedDialogState>({
+    visible: false,
+    title: '',
+    message: '',
+  });
 
   const scrollY = useRef(new Animated.Value(0)).current;
   const scrollViewRef = useRef<any>(null);
@@ -199,7 +225,7 @@ function TackerAppContent() {
       try {
         await initDatabase();
         dbReadyRef.current = true;
-        await refreshData();
+        await Promise.all([refreshData(), checkAllPermissions()]);
 
         const initialUrl = await Linking.getInitialURL();
         if (initialUrl && initialUrl.includes('quick-log')) {
@@ -227,13 +253,21 @@ function TackerAppContent() {
         scrollY.setValue(0);
         setIsScrolled(false);
         refreshData();
+        checkAllPermissions();
+      }
+    });
+    const paySub = DeviceEventEmitter.addListener('TackerPaymentQueued', () => {
+      if (dbReadyRef.current) {
+        refreshData();
+        checkAllPermissions();
       }
     });
     return () => {
       sub.remove();
       appSub.remove();
+      paySub.remove();
     };
-  }, [refreshData]);
+  }, [refreshData, checkAllPermissions]);
 
   useEffect(() => {
     if (ready && settings.gestureEnabled) {
@@ -277,21 +311,19 @@ function TackerAppContent() {
   };
 
   const confirmDeleteTransaction = (id: number) => {
-    Alert.alert(
-      'Delete Transaction?',
-      'Remove this entry from your offline history?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            await deleteTransaction(id);
-            await refreshData();
-          },
-        },
-      ]
-    );
+    setDialog({
+      visible: true,
+      title: 'Delete Transaction?',
+      message: 'Remove this entry from your offline history?',
+      icon: 'trash-outline',
+      tone: 'danger',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete',
+      onConfirm: async () => {
+        await deleteTransaction(id);
+        await refreshData();
+      },
+    });
   };
 
   if (!ready || !fontsLoaded) {
@@ -302,7 +334,7 @@ function TackerAppContent() {
     );
   }
 
-  if (!settings.gestureEnabled) {
+  if (!settings.gestureEnabled || !permsGranted) {
     return (
       <View style={[styles.root, { backgroundColor: theme.bgCanvas }]}>
         <StatusBar style={settings.themeMode === 'dark' ? 'light' : 'dark'} />
@@ -312,6 +344,7 @@ function TackerAppContent() {
           initialBudget={settings.monthlyBudget}
           initialGestureType={settings.gestureType}
           profileDone={settings.profileDone}
+          requirePermissionsNow={settings.gestureEnabled && !permsGranted}
           onSaveProfile={async (data) => {
             await handleUpdateSettings({
               userName: data.userName,
@@ -320,8 +353,11 @@ function TackerAppContent() {
               profileDone: true,
             });
           }}
-          onRestoredFromDrive={refreshData}
+          onRestoredFromDrive={async () => {
+            await Promise.all([refreshData(), checkAllPermissions()]);
+          }}
           onComplete={async (data) => {
+            await checkAllPermissions();
             await handleUpdateSettings({
               userName: data.userName,
               monthlyBudget: data.monthlyBudget,
@@ -767,6 +803,11 @@ function TackerAppContent() {
           await addCategory(data.name, data.emoji, data.color, data.monthlyBudget);
           await refreshData();
         }}
+      />
+      <ThemedDialogModal
+        theme={theme}
+        dialog={dialog}
+        onClose={() => setDialog((d) => ({ ...d, visible: false }))}
       />
 
       <ShortcutPopupModal

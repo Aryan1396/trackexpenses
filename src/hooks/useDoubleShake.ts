@@ -7,11 +7,12 @@ interface UseDoubleShakeOptions {
   onDoubleShake: () => void;
 }
 
-// Resting gravity is ~1.0g. Require two strong intentional shakes, ignoring normal movement/rebound.
-const SHAKE_DELTA_G = 1.85;
-const MIN_GAP_BETWEEN_SHAKES_MS = 350;
-const DOUBLE_SHAKE_WINDOW_MS = 1300;
-const COOLDOWN_AFTER_TRIGGER_MS = 2500;
+// Resting gravity is ~1.0g. Require 3 distinct peaks >= 1.68g within 1.2s so deliberate double-shake works reliably without accidental bumps.
+const SHAKE_DELTA_G = 1.68;
+const MIN_GAP_BETWEEN_SHAKES_MS = 240;
+const DOUBLE_SHAKE_WINDOW_MS = 1200;
+const REQUIRED_PEAKS = 3;
+const COOLDOWN_AFTER_TRIGGER_MS = 3000;
 
 export function useDoubleShake({
   enabled,
@@ -29,6 +30,7 @@ export function useDoubleShake({
     let mounted = true;
     let subscription: ReturnType<typeof Accelerometer.addListener> | null = null;
     let firstShakeAt = 0;
+    let shakeCount = 0;
     let lastPeakAt = 0;
     let lastTriggerAt = 0;
 
@@ -49,13 +51,18 @@ export function useDoubleShake({
           if (now - lastPeakAt < MIN_GAP_BETWEEN_SHAKES_MS) return;
           lastPeakAt = now;
 
-          if (firstShakeAt > 0 && now - firstShakeAt <= DOUBLE_SHAKE_WINDOW_MS) {
-            firstShakeAt = 0;
-            lastTriggerAt = now;
-            onDoubleRef.current();
-          } else {
+          if (firstShakeAt === 0 || now - firstShakeAt > DOUBLE_SHAKE_WINDOW_MS) {
             firstShakeAt = now;
+            shakeCount = 1;
             onFirstRef.current?.();
+          } else {
+            shakeCount += 1;
+            if (shakeCount >= REQUIRED_PEAKS) {
+              firstShakeAt = 0;
+              shakeCount = 0;
+              lastTriggerAt = now;
+              onDoubleRef.current();
+            }
           }
         });
       } catch {

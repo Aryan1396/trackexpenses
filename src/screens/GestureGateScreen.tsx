@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   AppState,
   KeyboardAvoidingView,
@@ -20,6 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { PaymentHeroAnimation } from '../components/PaymentHeroAnimation';
+import { ThemedDialogModal, ThemedDialogState } from '../components/ThemedDialogModal';
 import { GestureType } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
@@ -45,6 +45,7 @@ interface GestureGateScreenProps {
   initialBudget: number;
   initialGestureType?: GestureType;
   profileDone?: boolean;
+  requirePermissionsNow?: boolean;
   onSaveProfile?: (data: {
     userName: string;
     monthlyBudget: number;
@@ -122,6 +123,7 @@ export function GestureGateScreen({
   initialBudget,
   initialGestureType = 'all',
   profileDone = false,
+  requirePermissionsNow = false,
   onSaveProfile,
   onRestoredFromDrive,
   onComplete,
@@ -132,6 +134,11 @@ export function GestureGateScreen({
   const [selected, setSelected] = useState<GestureType>(initialGestureType || 'all');
   const [driveUser, setDriveUser] = useState<GoogleDriveUser | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
+  const [dialog, setDialog] = useState<ThemedDialogState>({
+    visible: false,
+    title: '',
+    message: '',
+  });
 
   // stage: 'google' (Continue with Google) -> 'profile' (only if new user) -> 'gesture' (Gesture + Permission popups)
   const [stage, setStage] = useState<'google' | 'profile' | 'gesture'>(
@@ -193,8 +200,16 @@ export function GestureGateScreen({
           setPermStep(firstUnresolved + 1);
         }
       }
+    } else if (requirePermissionsNow && stage === 'gesture') {
+      const firstUnresolved = PERMISSION_STEPS.findIndex((p) => !next[p.key]);
+      if (firstUnresolved === -1) {
+        finishSetup();
+      } else {
+        setPermStep(firstUnresolved + 1);
+        setDeniedMsg('All permissions are mandatory to use Tracker. Please allow to continue.');
+      }
     }
-  }, [permStep, finishSetup]);
+  }, [permStep, finishSetup, requirePermissionsNow, stage]);
 
   useEffect(() => {
     checkPermissions();
@@ -230,19 +245,41 @@ export function GestureGateScreen({
       const existing = await hasExistingDriveBackup();
       if (existing.exists) {
         const restored = await restoreFromGoogleDrive();
-        if (onRestoredFromDrive) await onRestoredFromDrive();
-        Alert.alert(
-          'Welcome Back!',
-          `Restored ${restored.txnCount} transaction(s) from ${user.email}.`
-        );
         setStage('gesture');
+        if (onRestoredFromDrive) await onRestoredFromDrive();
+        const [o, s, n] = await Promise.all([
+          canDrawOverlays(),
+          hasSmsPermissions(),
+          isNotificationListenerEnabled(),
+        ]);
+        const nextStatus = { overlay: o, sms: s, notification: n };
+        setPermStatus(nextStatus);
+        const firstMissing = PERMISSION_STEPS.findIndex((p) => !nextStatus[p.key]);
+        if (firstMissing !== -1) {
+          setPermStep(firstMissing + 1);
+        } else {
+          await finishSetup();
+        }
+        setDialog({
+          visible: true,
+          title: 'Welcome Back!',
+          message: `Restored ${restored.txnCount} transaction(s) from ${user.email}.`,
+          tone: 'success',
+          confirmLabel: 'Continue',
+        });
       } else {
         const first = user.name?.split(' ')[0]?.trim();
         if (first) setUserName(first);
         setStage('profile');
       }
     } catch (err: any) {
-      Alert.alert('Google Sign-In', err?.message || 'Sign-in failed.');
+      setDialog({
+        visible: true,
+        title: 'Google Sign-In',
+        message: err?.message || 'Sign-in failed.',
+        tone: 'danger',
+        confirmLabel: 'OK',
+      });
     } finally {
       setDriveBusy(false);
     }
@@ -697,6 +734,11 @@ export function GestureGateScreen({
           </View>
         </View>
       </Modal>
+      <ThemedDialogModal
+        theme={theme}
+        dialog={dialog}
+        onClose={() => setDialog((d) => ({ ...d, visible: false }))}
+      />
     </KeyboardAvoidingView>
   );
 }

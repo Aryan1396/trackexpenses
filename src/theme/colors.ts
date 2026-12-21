@@ -13,6 +13,7 @@ export interface ThemePalette {
   heroBg: string;
   heroText: string;
   heroProgress: string;
+  heroOutline: string;
   heroSub: string;
   heroChip: string;
   heroDivider: string;
@@ -23,7 +24,7 @@ export interface ThemePalette {
 
 export const LIGHT_THEME: ThemePalette = {
   mode: 'light',
-  bgCanvas: '#EFECE6',
+  bgCanvas: '#F4F1EC',
   bgCard: '#FFFFFF',
   bgSubtle: '#F5F3EF',
   border: '#E2DDD4',
@@ -32,12 +33,13 @@ export const LIGHT_THEME: ThemePalette = {
   mainComp: '#5C3A21',
   mainCompText: '#FFFFFF',
   heroBg: '#5C3A21',
-  heroText: '#FFFFFF',
-  heroProgress: '#FFFFFF',
-  heroSub: 'rgba(255, 255, 255, 0.90)',
-  heroChip: 'rgba(255, 255, 255, 0.18)',
-  heroDivider: 'rgba(255, 255, 255, 0.22)',
-  navBg: 'rgba(255, 255, 255, 0.72)',
+  heroText: '#FFF8EF',
+  heroProgress: '#EDD0AB',
+  heroOutline: 'rgba(255, 223, 187, 0.25)',
+  heroSub: '#F4E4D1',
+  heroChip: 'rgba(255, 238, 218, 0.105)',
+  heroDivider: 'rgba(255, 238, 218, 0.15)',
+  navBg: 'rgba(255, 255, 255, 0.80)',
   expense: '#DC2626',
   income: '#059669',
 };
@@ -52,12 +54,13 @@ export const DARK_THEME: ThemePalette = {
   textSecondary: '#B8B8B9',
   mainComp: '#E7C7A3',
   mainCompText: '#241A14',
-  heroBg: '#302B2A',
+  heroBg: '#2E2928',
   heroText: '#FFF5E9',
   heroProgress: '#E7C7A3',
-  heroSub: '#DDCFC0',
-  heroChip: 'rgba(237, 206, 170, 0.09)',
-  heroDivider: 'rgba(224, 190, 153, 0.17)',
+  heroOutline: '#66584E',
+  heroSub: '#E5D5C4',
+  heroChip: 'rgba(237, 206, 170, 0.085)',
+  heroDivider: 'rgba(224, 190, 153, 0.14)',
   navBg: 'rgba(30, 31, 35, 0.95)',
   expense: '#FFA6A8',
   income: '#8EE2B7',

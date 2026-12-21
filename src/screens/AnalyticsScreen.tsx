@@ -157,6 +157,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
     padding: 16,
+    overflow: 'hidden',
   },
   list: { gap: 10 },
   catCard: {

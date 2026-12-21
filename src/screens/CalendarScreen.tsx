@@ -333,6 +333,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     alignItems: 'center',
     gap: 2,
+    overflow: 'hidden',
   },
   sumLabel: { fontSize: 11, fontFamily: FONTS.semiBold },
   sumVal: { fontSize: 14, fontFamily: FONTS.extraBold },
@@ -340,6 +341,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
     padding: 12,
+    overflow: 'hidden',
   },
   weekRow: {
     flexDirection: 'row',

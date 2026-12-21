@@ -820,16 +820,18 @@
             </div>
 
             <!-- Big Typography Hero Spend Card -->
-            <div class="main-comp-bg rounded-[28px] p-5 shadow-md space-y-3">
-              <div class="flex items-center justify-between">
+            <div class="main-comp-bg rounded-[28px] p-5 shadow-md space-y-3 relative overflow-hidden">
+              <div class="pointer-events-none absolute -top-[92px] -right-[68px] w-[226px] h-[226px] rounded-full" style="background: rgba(255, 255, 255, 0.055); z-index: 0;"></div>
+              <div class="pointer-events-none absolute -top-[60px] -right-[36px] w-[162px] h-[162px] rounded-full" style="background: rgba(255, 255, 255, 0.085); z-index: 0;"></div>
+              <div class="flex items-center justify-between relative z-10">
                 <span class="text-[11px] font-bold uppercase tracking-wider" style="color: var(--hero-sub);">DECEMBER SPENT</span>
                 <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular" style="background: var(--hero-chip);">62% used</span>
               </div>
-              <div class="text-[38px] font-black tracking-tight tabular leading-none">₹18,450</div>
-              <div class="w-full h-2 rounded-full overflow-hidden" style="background: var(--hero-chip);">
+              <div class="text-[38px] font-black tracking-tight tabular leading-none relative z-10">₹18,450</div>
+              <div class="w-full h-2 rounded-full overflow-hidden relative z-10" style="background: var(--hero-chip);">
                 <div class="h-full rounded-full" style="width: 62%; background: var(--main-comp-text);"></div>
               </div>
-              <div class="pt-3 flex gap-2.5 text-xs" style="border-top: 1px solid var(--hero-divider);">
+              <div class="pt-3 flex gap-2.5 text-xs relative z-10" style="border-top: 1px solid var(--hero-divider);">
                 <div class="flex-1 flex items-center gap-2 rounded-xl px-2.5 py-2" style="background: var(--hero-chip);">
                   <div class="w-6 h-6 rounded-lg bg-[#10B981] text-white flex items-center justify-center text-xs font-bold">↓</div>
                   <div>

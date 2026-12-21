@@ -6,6 +6,7 @@ import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, getGreeting, toDateKey } from '../utils/format';
 import { BarDatum, TrendBarChart } from '../components/TrendBarChart';
+import { HeroCircleBackdrop } from '../components/HeroCircleBackdrop';
 
 interface HomeScreenProps {
   theme: ThemePalette;
@@ -382,12 +383,13 @@ export function HomeScreen({
               styles.heroCard,
               {
                 backgroundColor: theme.heroBg,
-                borderWidth: theme.mode === 'dark' ? 1 : 0,
-                borderColor: '#665245',
+                borderWidth: 1,
+                borderColor: theme.heroOutline,
               },
             ]}
           >
-            <View style={styles.heroTop}>
+            <HeroCircleBackdrop theme={theme} />
+            <View style={[styles.heroTop, { zIndex: 1 }]}>
               <Text style={[styles.heroLabel, { color: theme.heroSub }]}>
                 {periodLabel.toUpperCase()}
               </Text>
@@ -682,6 +684,7 @@ const styles = StyleSheet.create({
   },
   heroCard: {
     borderRadius: 28,
+    overflow: 'hidden',
     padding: 18,
     gap: 12,
   },
