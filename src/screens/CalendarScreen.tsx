@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Category, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
-import { formatCurrency, formatShortCurrency, toDateKey } from '../utils/format';
+import { formatCurrency, formatShortCurrency, formatTime, toDateKey } from '../utils/format';
 
 interface CalendarScreenProps {
   theme: ThemePalette;
@@ -285,6 +285,7 @@ export function CalendarScreen({
                       </Text>
                       <Text style={[styles.txnMeta, { color: theme.textSecondary }]}>
                         {cat?.name ?? 'Other'} • {t.paymentMode}
+                        {formatTime(t.createdAt) ? ` • ${formatTime(t.createdAt)}` : ''}
                       </Text>
                     </View>
                   </View>

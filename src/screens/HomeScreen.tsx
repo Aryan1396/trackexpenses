@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Category, PeriodType, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
-import { formatCurrency, getGreeting, toDateKey } from '../utils/format';
+import { formatCurrency, formatTime, getGreeting, toDateKey } from '../utils/format';
 import { BarDatum, TrendBarChart } from '../components/TrendBarChart';
 import { HeroCircleBackdrop } from '../components/HeroCircleBackdrop';
 
@@ -589,7 +589,8 @@ export function HomeScreen({
                           {t.note || cat?.name || 'Transaction'}
                         </Text>
                         <Text style={[styles.txnMeta, { color: theme.textSecondary }]}>
-                          {cat?.name ?? 'Other'} • {t.paymentMode}
+                          {cat?.name ?? 'Other'} • {t.paymentMode} • {t.date}
+                          {formatTime(t.createdAt) ? ` • ${formatTime(t.createdAt)}` : ''}
                         </Text>
                       </View>
                     </View>

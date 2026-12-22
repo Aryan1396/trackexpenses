@@ -13,6 +13,7 @@ import {
 import { Category, EntryType, PaymentMode, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
+import { formatTime } from '../utils/format';
 import { sanitizeAmountInput } from '../utils/format';
 
 interface EditRemarkModalProps {
@@ -98,6 +99,7 @@ export function EditRemarkModal({
               </Text>
               <Text style={[styles.meta, { color: theme.textSecondary }]}>
                 {transaction.date}
+                {formatTime(transaction.createdAt) ? ` • ${formatTime(transaction.createdAt)}` : ''}
               </Text>
             </View>
             <Pressable

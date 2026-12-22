@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Category, PendingTransaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatTime } from '../utils/format';
 
 interface PendingScreenProps {
   theme: ThemePalette;
@@ -83,6 +83,7 @@ export function PendingScreen({
                       numberOfLines={1}
                     >
                       {p.note || 'Unknown Merchant'} • {p.paymentMode} • {p.date}
+                      {formatTime(p.createdAt) ? ` • ${formatTime(p.createdAt)}` : ''}
                     </Text>
                   </View>
                   <Pressable

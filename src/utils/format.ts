@@ -18,6 +18,17 @@ export function toDateKey(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+export function formatTime(isoString?: string): string {
+  if (!isoString) return '';
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 export function getGreeting(): string {
   const h = new Date().getHours();
   if (h < 12) return 'Good morning';

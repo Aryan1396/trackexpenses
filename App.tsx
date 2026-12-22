@@ -165,6 +165,10 @@ function TackerAppContent() {
       ]);
       for (const item of pending) {
         if (item.amount > 0) {
+          const eventCreatedAt =
+            typeof item.eventTimeMs === 'number' && item.eventTimeMs > 0
+              ? new Date(item.eventTimeMs).toISOString()
+              : undefined;
           if (item.categoryId && item.categoryId > 0) {
             await addTransaction({
               amount: item.amount,
@@ -173,6 +177,7 @@ function TackerAppContent() {
               paymentMode: item.paymentMode || 'UPI',
               note: item.note || 'Quick Log',
               date: item.date,
+              createdAt: eventCreatedAt,
             });
             if (item.note) {
               await saveMerchantRule(item.note, item.categoryId);
@@ -192,6 +197,7 @@ function TackerAppContent() {
                 paymentMode: item.paymentMode || 'UPI',
                 note: item.note || 'Auto-logged',
                 date: item.date,
+                createdAt: eventCreatedAt,
               });
               if (item.note) {
                 await saveMerchantRule(item.note, match.categoryId);
@@ -203,6 +209,7 @@ function TackerAppContent() {
                 note: item.note || 'Unknown Merchant',
                 merchantHint: item.merchantHint ?? '',
                 date: item.date,
+                createdAt: eventCreatedAt,
               });
             }
           }

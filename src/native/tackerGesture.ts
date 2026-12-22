@@ -9,6 +9,7 @@ export interface PendingQuickTxn {
   merchantHint?: string;
   isAuto?: boolean;
   date: string;
+  eventTimeMs?: number;
 }
 
 interface TackerGestureNative {

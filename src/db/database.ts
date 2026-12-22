@@ -190,6 +190,7 @@ export async function addTransaction(input: {
   paymentMode: PaymentMode;
   note: string;
   date?: string;
+  createdAt?: string;
 }): Promise<void> {
   const db = await getDb();
   const dateStr = input.date || formatDate(new Date());
@@ -202,7 +203,7 @@ export async function addTransaction(input: {
       input.paymentMode,
       input.note.trim(),
       dateStr,
-      new Date().toISOString(),
+      input.createdAt || new Date().toISOString(),
     ]
   );
 }
@@ -372,6 +373,7 @@ export async function addPendingTransaction(input: {
   note: string;
   merchantHint?: string;
   date?: string;
+  createdAt?: string;
 }): Promise<void> {
   const db = await getDb();
   const dateStr = input.date || formatDate(new Date());
@@ -383,7 +385,7 @@ export async function addPendingTransaction(input: {
       input.note.trim(),
       (input.merchantHint || '').trim(),
       dateStr,
-      new Date().toISOString(),
+      input.createdAt || new Date().toISOString(),
     ]
   );
 }
@@ -400,9 +402,11 @@ export async function approvePendingTransaction(
     payment_mode: PaymentMode;
     note: string;
     date: string;
-  }>('SELECT id, amount, payment_mode, note, date FROM pending_transactions WHERE id = ?', [
-    pendingId,
-  ]);
+    created_at: string;
+  }>(
+    'SELECT id, amount, payment_mode, note, date, created_at FROM pending_transactions WHERE id = ?',
+    [pendingId]
+  );
   if (!row) return;
 
   const finalNote = (customNote ?? row.note ?? '').trim() || 'Auto-logged';
@@ -413,6 +417,7 @@ export async function approvePendingTransaction(
     paymentMode: row.payment_mode,
     note: finalNote,
     date: row.date,
+    createdAt: row.created_at,
   });
   if (row.note) {
     await saveMerchantRule(row.note, categoryId);
