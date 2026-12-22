@@ -23,6 +23,8 @@ interface TackerGestureNative {
   openNotificationListenerSettings(): Promise<boolean>;
   setAutoTrackEnabled(enabled: boolean): Promise<boolean>;
   getAutoTrackEnabled(): Promise<boolean>;
+  clearAutoTrackCache(): Promise<boolean>;
+  scanRecentPaymentSms(): Promise<number>;
   syncPendingCount(count: number): Promise<boolean>;
 }
 
@@ -154,6 +156,26 @@ export async function setAutoTrackEnabled(enabled: boolean): Promise<void> {
     await nativeModule.setAutoTrackEnabled(enabled);
   } catch {
     // ignore
+  }
+}
+
+export async function clearAutoTrackCache(): Promise<void> {
+  if (Platform.OS !== 'android' || !nativeModule?.clearAutoTrackCache) return;
+  try {
+    await nativeModule.clearAutoTrackCache();
+  } catch {
+    // ignore
+  }
+}
+
+export async function scanRecentPaymentSms(): Promise<number> {
+  if (Platform.OS !== 'android' || !nativeModule?.scanRecentPaymentSms) {
+    return 0;
+  }
+  try {
+    return await nativeModule.scanRecentPaymentSms();
+  } catch {
+    return 0;
   }
 }
 

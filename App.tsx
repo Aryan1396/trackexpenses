@@ -49,14 +49,16 @@ import { AppSettings, Category, EntryType, PendingTransaction, ScreenTab, Transa
 import { useDoubleShake } from './src/hooks/useDoubleShake';
 import {
   canDrawOverlays,
+  clearAutoTrackCache,
   consumePendingQuickTransactions,
   hasSmsPermissions,
   isNotificationListenerEnabled,
+  scanRecentPaymentSms,
   startNativeGestureService,
   syncOverlayConfig,
   syncPendingCount,
 } from './src/native/tackerGesture';
-import { autoBackupIfSignedIn } from './src/services/googleDriveBackup';
+import { autoBackupIfSignedIn, signOutGoogleDrive } from './src/services/googleDriveBackup';
 import { GestureGateScreen } from './src/screens/GestureGateScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { CalendarScreen } from './src/screens/CalendarScreen';
@@ -154,6 +156,7 @@ function TackerAppContent() {
   });
 
   const refreshData = useCallback(async () => {
+    await scanRecentPaymentSms();
     const pending = await consumePendingQuickTransactions();
     if (pending.length > 0) {
       const [catsForMatch, learnedRules] = await Promise.all([
@@ -205,6 +208,7 @@ function TackerAppContent() {
           }
         }
       }
+      autoBackupIfSignedIn();
     }
     const [cats, txns, pendings, cfg] = await Promise.all([
       getCategories(),
@@ -322,6 +326,7 @@ function TackerAppContent() {
       onConfirm: async () => {
         await deleteTransaction(id);
         await refreshData();
+        autoBackupIfSignedIn();
       },
     });
   };
@@ -461,10 +466,12 @@ function TackerAppContent() {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                   await approvePendingTransaction(pendingId, categoryId, remark);
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
                 onDismissPending={async (pendingId) => {
                   await dismissPendingTransaction(pendingId);
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
               />
             </View>
@@ -492,8 +499,17 @@ function TackerAppContent() {
                 onRefreshData={refreshData}
                 onClearTransactions={async () => {
                   await clearAllTransactions();
+                  await clearAutoTrackCache();
                   await refreshData();
                   autoBackupIfSignedIn();
+                }}
+                onLogout={async () => {
+                  await autoBackupIfSignedIn();
+                  await signOutGoogleDrive();
+                  await handleUpdateSettings({
+                    gestureEnabled: false,
+                    profileDone: false,
+                  });
                 }}
               />
             </View>

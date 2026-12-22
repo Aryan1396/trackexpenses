@@ -29,6 +29,7 @@ interface SettingsScreenProps {
   onOpenShortcutPopup?: () => void;
   onClearTransactions: () => Promise<void>;
   onRefreshData: () => Promise<void>;
+  onLogout?: () => Promise<void>;
 }
 
 export function SettingsScreen({
@@ -37,6 +38,7 @@ export function SettingsScreen({
   onUpdateSettings,
   onClearTransactions,
   onRefreshData,
+  onLogout,
 }: SettingsScreenProps) {
   const [nameInput, setNameInput] = useState(settings.userName);
   const [budgetInput, setBudgetInput] = useState(String(settings.monthlyBudget));
@@ -433,6 +435,34 @@ export function SettingsScreen({
             Clear All Transactions
           </Text>
         </Pressable>
+
+        {onLogout && (
+          <Pressable
+            onPress={() => {
+              setDialog({
+                visible: true,
+                title: 'Log Out of Tracker?',
+                message:
+                  'Signs out of Google Drive and returns to the Login screen. Your local data stays safe on this device.',
+                icon: 'log-out-outline',
+                tone: 'danger',
+                cancelLabel: 'Cancel',
+                confirmLabel: 'Log Out',
+                onConfirm: () => {
+                  onLogout();
+                },
+              });
+            }}
+            style={[
+              styles.dangerBtn,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.dangerText, { color: theme.textPrimary }]}>
+              Log Out
+            </Text>
+          </Pressable>
+        )}
       </View>
       <ThemedDialogModal
         theme={theme}
