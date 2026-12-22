@@ -3,16 +3,50 @@
 
 <div align="center">
 
-**Auto-track payments from UPI notifications and bank SMS on Android.**
+**Auto-track payments. Spot spending habits. Find room to save.**
 
-[How auto-tracking works](#flow) · [See the app](#screens) · [Run locally](#setup) · [Meet the developer](#author)
+[How auto-tracking works](#flow) · [Privacy & Google sign-in](#privacy) · [See the app](#screens) · [Run locally](#setup) · [Meet the developer](#author)
 
 [![Android APK](https://img.shields.io/badge/Download_Android_APK-5C3A21?style=for-the-badge&logo=android&logoColor=FFF8EF)](https://github.com/Aryan1396/trackexpenses/raw/HEAD/Tracker.apk)
 [![License](https://img.shields.io/badge/License-MIT-F4E4D1?style=for-the-badge&labelColor=635B53)](LICENSE)
 
 </div>
 
-Pay for coffee with Google Pay, PhonePe or Paytm. With access enabled, Tracker reads supported payment alerts on your phone, matches the merchant to a category and updates your budget. **No need to type the amount again.**
+Tracker turns supported UPI notifications and bank debit SMS into expenses on Android. See cash, card and UPI spending in one budget. Add cash or missed payments with Quick Log.
+
+**Where could you spend less?** A ₹180 coffee on 20 workdays adds up to ₹3,600. Use the calendar to spot repeat purchases and the category chart to see their impact. Skipping five of those coffees would free up **₹900 a month**.
+
+<a id="privacy"></a>
+
+## Why sign in with Google?
+
+**Auto-tracking works without a Google account.** Google sign-in lets you back up your records and restore them when you change phones.
+
+| Your choice | Where your records go |
+| --- | --- |
+| **Use offline without Google** | Tracker stores expenses in SQLite on your phone. Losing the phone or clearing app data can erase your only copy. |
+| **Continue with Google** | Tracker can also back up records to its [app-specific folder](https://developers.google.com/workspace/drive/api/guides/appdata) in your Google Drive. |
+
+**What can Tracker read?** With your permission, Tracker checks incoming SMS and notifications on your phone for payment details. Android access can expose unrelated messages and notifications too. You can revoke either permission in Android Settings and log expenses manually.
+
+<details>
+<summary><b>What goes into a Google Drive backup?</b></summary>
+
+The backup includes transactions, notes, pending entries, categories, merchant rules and settings. The backup code exports these records as JSON without adding its own encryption. Treat it as sensitive financial data.
+
+```mermaid
+flowchart LR
+    A["Tracker"] <-->|Read and write| B[("Device SQLite")]
+    B -->|Optional backup| C["Your Google Drive"]
+    C -->|Restore| B
+    style A fill:#5C3A21,color:#FFF8EF,stroke:#5C3A21
+    style B fill:#F4F1EC,color:#181411,stroke:#E2DDD4
+    style C fill:#F4E4D1,color:#5C3A21,stroke:#EDD0AB
+```
+
+[Explore the database](src/db) · [View backup logic](src/services/googleDriveBackup.ts)
+
+</details>
 
 <a id="flow"></a>
 
@@ -36,7 +70,7 @@ flowchart TD
     class C,D,F sand
 ```
 
-**₹180 for coffee** · When Tracker recognizes the payment as **Food**, your remaining budget drops from **₹11,676 to ₹11,496**. Unmatched payments stay in **Pending** until you approve or dismiss them. Tracker can remember your category choice for future matches.
+When Tracker recognizes a ₹180 coffee purchase, it records **Food** and updates your budget. Unmatched entries wait in **Pending** for approval or dismissal. Tracker can remember your choice next time.
 
 <details>
 <summary><b>Enable automatic tracking on Android</b></summary>
@@ -58,25 +92,6 @@ Automatic capture depends on the permissions you grant and the alert format your
 | [![Home showing the remaining budget](docs/images/home.png)](docs/images/home.png) | [![December expense calendar](docs/images/calendar.png)](docs/images/calendar.png) | [![Expenses by category](docs/images/analytics.png)](docs/images/analytics.png) |
 
 <sub>Tap a screen to enlarge. Web previews of the React Native components use sample transactions.</sub>
-
-<details>
-<summary><b>Where is my data stored?</b></summary>
-
-Tracker saves records on your device in SQLite. Sign in to Google Drive if you want to back up and restore your data.
-
-```mermaid
-flowchart LR
-    A["Tracker"] <-->|Read and write| B[("Device SQLite")]
-    B -->|Optional backup| C["Your Google Drive"]
-    C -->|Restore| B
-    style A fill:#5C3A21,color:#FFF8EF,stroke:#5C3A21
-    style B fill:#F4F1EC,color:#181411,stroke:#E2DDD4
-    style C fill:#F4E4D1,color:#5C3A21,stroke:#EDD0AB
-```
-
-[Explore the database](src/db) · [View backup logic](src/services/googleDriveBackup.ts)
-
-</details>
 
 <a id="setup"></a>
 
