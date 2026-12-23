@@ -2,7 +2,7 @@ import type { EntryType, PaymentMode, Transaction } from '../types';
 
 export interface TransactionFilterOptions {
   query?: string;
-  type?: EntryType | 'all';
+  type?: EntryType | 'refund' | 'all';
   paymentMode?: PaymentMode | 'all';
   categoryId?: number | 'all';
   minAmount?: number;
@@ -21,8 +21,14 @@ export function filterTransactions(
       : 0;
 
   return transactions.filter((t) => {
-    if (options.type && options.type !== 'all' && t.type !== options.type) {
-      return false;
+    if (options.type && options.type !== 'all') {
+      if (options.type === 'refund') {
+        if (t.entryKind !== 'refund') return false;
+      } else if (options.type === 'income') {
+        if (t.type !== 'income' || t.entryKind === 'refund') return false;
+      } else if (t.type !== options.type) {
+        return false;
+      }
     }
     if (
       options.paymentMode &&

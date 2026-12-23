@@ -767,10 +767,11 @@ export async function updateTransaction(
       entry_kind: EntryKind | null;
       payment_mode: PaymentMode;
       split_expense_id: number | null;
+      refund_of_transaction_id: number | null;
       date: string;
       created_at: string;
     }>(
-      'SELECT workspace_id, account_id, amount_paise, type, entry_kind, payment_mode, split_expense_id, date, created_at FROM transactions WHERE id = ?',
+      'SELECT workspace_id, account_id, amount_paise, type, entry_kind, payment_mode, split_expense_id, refund_of_transaction_id, date, created_at FROM transactions WHERE id = ?',
       [id]
     );
     if (!existing) return;
@@ -789,6 +790,41 @@ export async function updateTransaction(
         ? 'income'
         : 'expense');
 
+    // BUG-55: Protect original purchase against incompatible edits when refunds are linked
+    const linkedRefundRow = await db.getFirstAsync<{ total: number | null; cnt: number }>(
+      "SELECT COALESCE(SUM(amount_paise), 0) as total, COUNT(*) as cnt FROM transactions WHERE refund_of_transaction_id = ? AND entry_kind = 'refund'",
+      [id]
+    );
+    if ((linkedRefundRow?.cnt ?? 0) > 0) {
+      if (kind !== 'expense') {
+        throw new Error('Cannot convert an expense with linked refunds into income.');
+      }
+      const refundedTotal = linkedRefundRow?.total ?? 0;
+      if (amountPaise < refundedTotal) {
+        throw new Error(
+          `Amount (${fromPaise(amountPaise)}) cannot be less than already refunded amount (${fromPaise(refundedTotal)}).`
+        );
+      }
+    }
+
+    // BUG-56: Enforce remaining refundable limit when editing a linked refund
+    if (kind === 'refund' && existing.refund_of_transaction_id) {
+      const origTxn = await db.getFirstAsync<{ amount_paise: number }>(
+        'SELECT amount_paise FROM transactions WHERE id = ?',
+        [existing.refund_of_transaction_id]
+      );
+      if (origTxn) {
+        const otherRefundsRow = await db.getFirstAsync<{ total: number | null }>(
+          "SELECT COALESCE(SUM(amount_paise), 0) as total FROM transactions WHERE refund_of_transaction_id = ? AND entry_kind = 'refund' AND id != ?",
+          [existing.refund_of_transaction_id, id]
+        );
+        const maxEditable = Math.max(0, origTxn.amount_paise - (otherRefundsRow?.total ?? 0));
+        if (amountPaise > maxEditable) {
+          throw new Error('Refund exceeds the remaining refundable amount.');
+        }
+      }
+    }
+
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = existing.workspace_id ?? defaults.workspaceId;
     const targetAccountHint =
@@ -797,12 +833,36 @@ export async function updateTransaction(
         : data.paymentMode !== existing.payment_mode
         ? undefined
         : existing.account_id;
+
+    // BUG-57: Require a compatible account when switching payment mode (e.g. Card requires credit_card)
+    if (data.paymentMode === 'Card' && (targetAccountHint === undefined || targetAccountHint === null)) {
+      const cardAcc = await db.getFirstAsync<{ id: number }>(
+        "SELECT id FROM accounts WHERE workspace_id = ? AND kind = 'credit_card' AND is_archived = 0 LIMIT 1",
+        [workspaceId]
+      );
+      if (!cardAcc) {
+        throw new Error('No credit card account exists in this workspace.');
+      }
+    }
+
     const accountId = await resolveDefaultAccountId(
       db,
       workspaceId,
       data.paymentMode,
       targetAccountHint
     );
+    const chosenAcc = await db.getFirstAsync<{ kind: Account['kind'] }>(
+      'SELECT kind FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+      [accountId, workspaceId]
+    );
+    if (
+      !chosenAcc ||
+      (data.paymentMode === 'Cash' && chosenAcc.kind !== 'cash') ||
+      (data.paymentMode === 'Card' && chosenAcc.kind !== 'credit_card') ||
+      (data.paymentMode === 'UPI' && chosenAcc.kind !== 'bank' && chosenAcc.kind !== 'wallet')
+    ) {
+      throw new Error(`Selected account is not compatible with ${data.paymentMode}.`);
+    }
 
     await db.runAsync(
       'UPDATE transactions SET amount = ?, amount_paise = ?, type = ?, entry_kind = ?, account_id = ?, category_id = ?, payment_mode = ?, note = ? WHERE id = ?',

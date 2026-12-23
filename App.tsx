@@ -161,6 +161,7 @@ function TackerAppContent() {
   });
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
   const [allExpenseTxns, setAllExpenseTxns] = useState<Transaction[]>([]);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -321,6 +322,7 @@ function TackerAppContent() {
       ]);
     setCategories(cats);
     setTransactions(txns);
+    setAllTransactions(allTxns);
     setAllExpenseTxns(allTxns.filter((t) => t.type === 'expense' && t.entryKind !== 'refund'));
     setPendingTransactions(pendings);
     setSettings(cfg);
@@ -803,6 +805,7 @@ function TackerAppContent() {
                 accounts={accounts}
                 allAccounts={allAccounts}
                 recentExpenses={allExpenseTxns}
+                allTransactions={allTransactions}
                 activeWorkspaceId={settings.activeWorkspaceId ?? 1}
                 pendingTransactions={pendingTransactions}
                 onApprovePending={async (pendingId, categoryId, remark, options) => {

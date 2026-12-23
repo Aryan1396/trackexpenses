@@ -12,6 +12,7 @@ import { RecurringBill, SavingsGoal, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatPaise, fromPaise, toPaise } from '../domain/money';
+import { computeFinancialSummary } from '../domain/financialSummary';
 import {
   BUDGET_TEMPLATES,
   BudgetTemplateId,
@@ -106,18 +107,12 @@ export function PlanScreen({
     [salaryPlan?.paydayDay, now]
   );
 
-  const spentThisCyclePaise = useMemo(
-    () =>
-      transactions
-        .filter(
-          (t) =>
-            t.type === 'expense' &&
-            t.date >= cycleRange.cycleStart &&
-            t.date <= cycleRange.cycleEnd
-        )
-        .reduce((sum, t) => sum + (t.amountPaise ?? toPaise(t.amount)), 0),
-    [transactions, cycleRange]
-  );
+  const spentThisCyclePaise = useMemo(() => {
+    const cycleTxns = transactions.filter(
+      (t) => t.date >= cycleRange.cycleStart && t.date <= cycleRange.cycleEnd
+    );
+    return computeFinancialSummary(cycleTxns).netExpensePaise;
+  }, [transactions, cycleRange]);
 
   const unpaidBillsPaise = useMemo(
     () =>

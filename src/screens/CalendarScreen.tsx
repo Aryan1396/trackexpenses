@@ -31,7 +31,7 @@ export function CalendarScreen({
   const [selectedDateKey, setSelectedDateKey] = useState(() => toDateKey(new Date()));
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState<EntryType | 'all'>('all');
+  const [filterType, setFilterType] = useState<EntryType | 'refund' | 'all'>('all');
   const [filterMode, setFilterMode] = useState<PaymentMode | 'all'>('all');
   const [filterCatId, setFilterCatId] = useState<number | 'all'>('all');
   const [minAmountText, setMinAmountText] = useState('');
@@ -190,7 +190,7 @@ export function CalendarScreen({
             ]}
           />
           <View style={styles.filterRow}>
-            {(['all', 'expense', 'income'] as const).map((t) => (
+            {(['all', 'expense', 'income', 'refund'] as const).map((t) => (
               <Pressable
                 key={t}
                 onPress={() => setFilterType(t)}
@@ -208,7 +208,7 @@ export function CalendarScreen({
                     { color: filterType === t ? theme.mainCompText : theme.textPrimary },
                   ]}
                 >
-                  {t === 'all' ? 'All' : t === 'expense' ? 'Expense' : 'Income'}
+                  {t === 'all' ? 'All' : t === 'expense' ? 'Expenses' : t === 'income' ? 'Income' : 'Refunds'}
                 </Text>
               </Pressable>
             ))}
@@ -315,9 +315,24 @@ export function CalendarScreen({
             { backgroundColor: theme.bgCard, borderColor: theme.border },
           ]}
         >
-          <Text style={[styles.sumLabel, { color: theme.textSecondary }]}>Expense</Text>
-          <Text style={[styles.sumVal, { color: theme.expense }]}>
-            {formatShortCurrency(monthExpense, currency)}
+          <Text style={[styles.sumLabel, { color: theme.textSecondary }]}>
+            {monthExpense < 0 ? 'Net Credit' : 'Expense'}
+          </Text>
+          <Text
+            style={[
+              styles.sumVal,
+              {
+                color:
+                  monthExpense < 0
+                    ? theme.income
+                    : monthExpense > 0
+                    ? theme.expense
+                    : theme.textPrimary,
+              },
+            ]}
+          >
+            {monthExpense < 0 ? '+' : ''}
+            {formatShortCurrency(Math.abs(monthExpense), currency)}
           </Text>
         </View>
         <View
@@ -420,10 +435,27 @@ export function CalendarScreen({
           </View>
           <View style={styles.dayRight}>
             <Text style={[styles.dayTotalLabel, { color: theme.textSecondary }]}>
-              {selectedDaySummary.refunds > 0 ? 'Net spending' : 'Day Total'}
+              {selectedDayExpense < 0
+                ? 'Net credit'
+                : selectedDaySummary.refunds > 0
+                ? 'Net spending'
+                : 'Day Total'}
             </Text>
-            <Text style={[styles.dayTotalVal, { color: theme.expense }]}>
-              -{formatCurrency(selectedDayExpense, currency)}
+            <Text
+              style={[
+                styles.dayTotalVal,
+                {
+                  color:
+                    selectedDayExpense < 0
+                      ? theme.income
+                      : selectedDayExpense > 0
+                      ? theme.expense
+                      : theme.textPrimary,
+                },
+              ]}
+            >
+              {selectedDayExpense > 0 ? '-' : selectedDayExpense < 0 ? '+' : ''}
+              {formatCurrency(Math.abs(selectedDayExpense), currency)}
             </Text>
             {selectedDaySummary.refunds > 0 && (
               <Text style={[styles.dayCount, { color: theme.textSecondary }]}>

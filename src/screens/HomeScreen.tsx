@@ -146,10 +146,11 @@ export function HomeScreen({
         const d = new Date(now);
         d.setDate(now.getDate() - i);
         const key = toDateKey(d);
-        const sum = weekTxns
-          .filter((t) => t.type === 'expense' && t.date === key)
-          .reduce((s, t) => s + t.amount, 0);
-        bars.push({ label: dayNames[d.getDay()], value: sum });
+        const dayTxns = weekTxns.filter((t) => t.date === key);
+        bars.push({
+          label: dayNames[d.getDay()],
+          value: Math.max(0, computeFinancialSummary(dayTxns).netExpense),
+        });
       }
       return {
         filteredTxns: weekTxns,
@@ -190,13 +191,15 @@ export function HomeScreen({
     const monthPrefix = todayStr.slice(0, 7);
     const monthTxns = transactions.filter((t) => t.date.startsWith(monthPrefix));
     const weekSums = [0, 0, 0, 0];
-    monthTxns
-      .filter((t) => t.type === 'expense')
-      .forEach((t) => {
-        const dayNum = parseInt(t.date.slice(8, 10), 10) || 1;
-        const wIdx = Math.min(3, Math.floor((dayNum - 1) / 7));
+    monthTxns.forEach((t) => {
+      const dayNum = parseInt(t.date.slice(8, 10), 10) || 1;
+      const wIdx = Math.min(3, Math.floor((dayNum - 1) / 7));
+      if (t.entryKind === 'refund') {
+        weekSums[wIdx] = Math.max(0, weekSums[wIdx] - t.amount);
+      } else if (t.type === 'expense') {
         weekSums[wIdx] += t.amount;
-      });
+      }
+    });
     return {
       filteredTxns: monthTxns,
       periodLabel: now.toLocaleString('en-US', { month: 'long' }) + ' Spent',
@@ -249,10 +252,7 @@ export function HomeScreen({
   );
 
   const todayTotal = useMemo(
-    () =>
-      todayTxns
-        .filter((t) => t.type === 'expense')
-        .reduce((s, t) => s + t.amount, 0),
+    () => computeFinancialSummary(todayTxns).netExpense,
     [todayTxns]
   );
 

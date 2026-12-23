@@ -4,6 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { Account, Category, PendingTransaction, Transaction, Workspace } from '../types';
 import { EntryKind } from '../domain/accounting';
+import { getRemainingRefundablePaise } from '../domain/financialSummary';
 import { fromPaise } from '../domain/money';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
@@ -17,6 +18,7 @@ interface PendingScreenProps {
   accounts?: Account[];
   allAccounts?: Account[];
   recentExpenses?: Transaction[];
+  allTransactions?: Transaction[];
   activeWorkspaceId?: number;
   pendingTransactions: PendingTransaction[];
   onApprovePending: (
@@ -44,6 +46,7 @@ export function PendingScreen({
   accounts = [],
   allAccounts,
   recentExpenses = [],
+  allTransactions = [],
   activeWorkspaceId = 1,
   pendingTransactions,
   onApprovePending,
@@ -60,6 +63,8 @@ export function PendingScreen({
   const [refundPeriodMap, setRefundPeriodMap] = useState<
     Record<number, 'all' | 'this_month' | 'last_month'>
   >({});
+  const [autoRemarkMap, setAutoRemarkMap] = useState<Record<number, boolean>>({});
+  const [manualRemarkBackupMap, setManualRemarkBackupMap] = useState<Record<number, string>>({});
   const [rememberMap, setRememberMap] = useState<Record<number, boolean>>({});
   const [errorMap, setErrorMap] = useState<Record<number, string>>({});
   const [lastDismissed, setLastDismissed] = useState<PendingTransaction | null>(null);
@@ -170,9 +175,10 @@ export function PendingScreen({
 
                 <TextInput
                   value={currentRemark}
-                  onChangeText={(txt) =>
-                    setRemarks((prev) => ({ ...prev, [p.id]: txt }))
-                  }
+                  onChangeText={(txt) => {
+                    setAutoRemarkMap((prev) => ({ ...prev, [p.id]: false }));
+                    setRemarks((prev) => ({ ...prev, [p.id]: txt }));
+                  }}
                   placeholder="Add remark (e.g. Masala Dosa, Chai, Cab)"
                   placeholderTextColor={theme.textSecondary}
                   style={[
@@ -255,6 +261,18 @@ export function PendingScreen({
                               delete next[p.id];
                               return next;
                             });
+                            setRefundPeriodMap((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            });
+                            if (autoRemarkMap[p.id]) {
+                              setRemarks((prev) => ({
+                                ...prev,
+                                [p.id]: manualRemarkBackupMap[p.id] ?? '',
+                              }));
+                              setAutoRemarkMap((prev) => ({ ...prev, [p.id]: false }));
+                            }
                             setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
                           }}
                           style={[
@@ -311,6 +329,19 @@ export function PendingScreen({
                     const linkedOrig = wsExpenses.find(
                       (exp) => exp.id === refundOriginMap[p.id]
                     );
+                    const wsAllTxns = (allTransactions.length > 0 ? allTransactions : recentExpenses).filter(
+                      (t) => (t.workspaceId ?? 1) === selWs
+                    );
+                    const linkedRemainingPaise = linkedOrig
+                      ? getRemainingRefundablePaise(linkedOrig, wsAllTxns)
+                      : 0;
+                    const linkedOrigPaise = linkedOrig
+                      ? linkedOrig.amountPaise ?? Math.round(linkedOrig.amount * 100)
+                      : 0;
+                    const linkedAlreadyRefundedPaise = Math.max(
+                      0,
+                      linkedOrigPaise - linkedRemainingPaise
+                    );
                     return (
                       <View style={{ gap: 6 }}>
                         <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
@@ -332,9 +363,16 @@ export function PendingScreen({
                                 ✓ {linkedOrig.note || 'Expense'} ({formatCurrency(linkedOrig.amount, currency)})
                               </Text>
                               <Pressable
-                                onPress={() =>
-                                  setRefundOriginMap((prev) => ({ ...prev, [p.id]: null }))
-                                }
+                                onPress={() => {
+                                  setRefundOriginMap((prev) => ({ ...prev, [p.id]: null }));
+                                  if (autoRemarkMap[p.id]) {
+                                    setRemarks((prev) => ({
+                                      ...prev,
+                                      [p.id]: manualRemarkBackupMap[p.id] ?? '',
+                                    }));
+                                    setAutoRemarkMap((prev) => ({ ...prev, [p.id]: false }));
+                                  }
+                                }}
                               >
                                 <Text style={[styles.miniChipText, { color: theme.expense }]}>
                                   Remove
@@ -342,8 +380,9 @@ export function PendingScreen({
                               </Pressable>
                             </View>
                             <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
-                              {linkedOrig.date} • Remaining refundable:{' '}
-                              {formatCurrency(fromPaise(linkedOrig.amountPaise ?? Math.round(linkedOrig.amount * 100)), currency)}
+                              {linkedOrig.date} • Already refunded:{' '}
+                              {formatCurrency(fromPaise(linkedAlreadyRefundedPaise), currency)} • Remaining refundable:{' '}
+                              {formatCurrency(fromPaise(linkedRemainingPaise), currency)}
                             </Text>
                           </View>
                         ) : (
@@ -409,30 +448,47 @@ export function PendingScreen({
                               </Text>
                             ) : (
                               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
-                                {filteredExp.slice(0, 25).map((exp) => (
-                                  <Pressable
-                                    key={`ref-orig-${p.id}-${exp.id}`}
-                                    onPress={() => {
-                                      Haptics.selectionAsync().catch(() => {});
-                                      setRefundOriginMap((prev) => ({
-                                        ...prev,
-                                        [p.id]: exp.id,
-                                      }));
-                                      setRemarks((prev) => ({
-                                        ...prev,
-                                        [p.id]: `Refund: ${exp.note || 'Purchase'}`,
-                                      }));
-                                    }}
-                                    style={[
-                                      styles.miniChip,
-                                      { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-                                    ]}
-                                  >
-                                    <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
-                                      {exp.note || 'Expense'} ({formatCurrency(exp.amount, currency)})
-                                    </Text>
-                                  </Pressable>
-                                ))}
+                                {filteredExp.slice(0, 25).map((exp) => {
+                                  const remPaise = getRemainingRefundablePaise(exp, wsAllTxns);
+                                  const fullyRefunded = remPaise <= 0;
+                                  return (
+                                    <Pressable
+                                      key={`ref-orig-${p.id}-${exp.id}`}
+                                      disabled={fullyRefunded}
+                                      onPress={() => {
+                                        Haptics.selectionAsync().catch(() => {});
+                                        if (!autoRemarkMap[p.id]) {
+                                          setManualRemarkBackupMap((prev) => ({
+                                            ...prev,
+                                            [p.id]: remarks[p.id] ?? '',
+                                          }));
+                                        }
+                                        setRefundOriginMap((prev) => ({
+                                          ...prev,
+                                          [p.id]: exp.id,
+                                        }));
+                                        setAutoRemarkMap((prev) => ({ ...prev, [p.id]: true }));
+                                        setRemarks((prev) => ({
+                                          ...prev,
+                                          [p.id]: `Refund: ${exp.note || 'Purchase'}`,
+                                        }));
+                                      }}
+                                      style={[
+                                        styles.miniChip,
+                                        {
+                                          backgroundColor: theme.bgSubtle,
+                                          borderColor: theme.border,
+                                          opacity: fullyRefunded ? 0.45 : 1,
+                                        },
+                                      ]}
+                                    >
+                                      <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
+                                        {exp.note || 'Expense'} ({formatCurrency(exp.amount, currency)}
+                                        {fullyRefunded ? ' • Settled' : ''})
+                                      </Text>
+                                    </Pressable>
+                                  );
+                                })}
                               </ScrollView>
                             )}
                           </>

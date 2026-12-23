@@ -461,7 +461,20 @@ test('Regression QA#5: Central financialSummary excludes refunds from income & t
 
   const remaining = getRemainingRefundablePaise(txns[0], txns);
   assert.equal(remaining, 50_000);
+
+  // BUG-58: Refund-only month preserves signed negative netExpensePaise (-30_000)
+  const refundOnlySummary = computeFinancialSummary([txns[1]]);
+  assert.equal(refundOnlySummary.incomePaise, 0);
+  assert.equal(refundOnlySummary.grossExpensePaise, 0);
+  assert.equal(refundOnlySummary.refundPaise, 30_000);
+  assert.equal(refundOnlySummary.netExpensePaise, -30_000);
+
+  // BUG-61: filterTransactions excludes refunds from 'income' and supports 'refund'
+  const { filterTransactions } = await import('../src/utils/transactionFilters.ts');
+  assert.equal(filterTransactions(txns, { type: 'income' }).length, 0);
+  assert.equal(filterTransactions(txns, { type: 'refund' }).length, 1);
 });
+
 
 
 

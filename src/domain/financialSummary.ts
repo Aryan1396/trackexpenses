@@ -43,7 +43,7 @@ export function computeFinancialSummary(transactions: Transaction[]): FinancialS
     }
   }
 
-  const netExpensePaise = Math.max(0, grossExpensePaise - refundPaise);
+  const netExpensePaise = grossExpensePaise - refundPaise;
 
   return {
     grossExpensePaise,

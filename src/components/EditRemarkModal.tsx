@@ -56,6 +56,7 @@ export function EditRemarkModal({
   const [categoryId, setCategoryId] = useState<number>(1);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (transaction) {
@@ -108,12 +109,24 @@ export function EditRemarkModal({
     }
   };
 
+  const amt = parseFloat(amountText) || 0;
+  const selectedAccObj = activeAccounts.find((a) => a.id === selectedAccountId) ?? null;
+  const canSave =
+    amt > 0 &&
+    !saving &&
+    (activeAccounts.length === 0 ||
+      (selectedAccObj !== null && isAccountCompatible(selectedAccObj, paymentMode)));
+
   const handleSave = async () => {
-    const amt = parseFloat(amountText) || 0;
     if (amt <= 0) {
       setError('Enter an amount greater than 0.');
       return;
     }
+    if (activeAccounts.length > 0 && (!selectedAccObj || !isAccountCompatible(selectedAccObj, paymentMode))) {
+      setError(`Select a compatible ${paymentMode} account before saving.`);
+      return;
+    }
+    setSaving(true);
     try {
       await onSave(transaction.id, {
         amount: amt,
@@ -127,6 +140,8 @@ export function EditRemarkModal({
       onClose();
     } catch (err: any) {
       setError(err?.message || 'Could not update transaction.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -399,11 +414,15 @@ export function EditRemarkModal({
               <Text style={[styles.deleteText, { color: theme.expense }]}>Delete</Text>
             </Pressable>
             <Pressable
+              disabled={!canSave}
               onPress={handleSave}
-              style={[styles.saveBtn, { backgroundColor: theme.mainComp }]}
+              style={[
+                styles.saveBtn,
+                { backgroundColor: theme.mainComp, opacity: canSave ? 1 : 0.45 },
+              ]}
             >
               <Text style={[styles.saveText, { color: theme.mainCompText }]}>
-                Save Changes
+                {saving ? 'Saving...' : 'Save Changes'}
               </Text>
             </Pressable>
           </View>
