@@ -166,24 +166,16 @@ export function GestureGateScreen({
       const currentPerm = PERMISSION_STEPS[permStep - 1];
       if (currentPerm && next[currentPerm.key]) {
         setDeniedMsg('');
-        const firstUnresolved = PERMISSION_STEPS.findIndex((p) => !next[p.key]);
-        if (firstUnresolved === -1) {
+        const nextIdx = PERMISSION_STEPS.findIndex((p, idx) => idx >= permStep && !next[p.key]);
+        if (nextIdx === -1) {
           setPermStep(0);
           finishSetup();
         } else {
-          setPermStep(firstUnresolved + 1);
+          setPermStep(nextIdx + 1);
         }
       }
-    } else if (requirePermissionsNow && stage === 'gesture') {
-      const firstUnresolved = PERMISSION_STEPS.findIndex((p) => !next[p.key]);
-      if (firstUnresolved === -1) {
-        finishSetup();
-      } else {
-        setPermStep(firstUnresolved + 1);
-        setDeniedMsg('All permissions are mandatory to use Tracker. Please allow to continue.');
-      }
     }
-  }, [permStep, finishSetup, requirePermissionsNow, stage]);
+  }, [permStep, finishSetup]);
 
   useEffect(() => {
     checkPermissions();
@@ -219,21 +211,8 @@ export function GestureGateScreen({
       const existing = await hasExistingDriveBackup();
       if (existing.exists) {
         const restored = await restoreFromGoogleDrive();
-        setStage('gesture');
         if (onRestoredFromDrive) await onRestoredFromDrive();
-        const [o, s, n] = await Promise.all([
-          canDrawOverlays(),
-          hasSmsPermissions(),
-          isNotificationListenerEnabled(),
-        ]);
-        const nextStatus = { overlay: o, sms: s, notification: n };
-        setPermStatus(nextStatus);
-        const firstMissing = PERMISSION_STEPS.findIndex((p) => !nextStatus[p.key]);
-        if (firstMissing !== -1) {
-          setPermStep(firstMissing + 1);
-        } else {
-          await finishSetup();
-        }
+        await finishSetup();
         setDialog({
           visible: true,
           title: 'Welcome Back!',
@@ -286,7 +265,7 @@ export function GestureGateScreen({
         await checkPermissions();
       } else {
         setDeniedMsg(
-          'All permissions are necessary to run Tracker. If Android blocked SMS, tap Allow again or enable SMS in App Info → Permissions (⋮ Allow restricted settings).'
+          'SMS access was not granted. You can skip this and still log expenses manually or enable it later in Settings → Automation.'
         );
       }
       return;
@@ -297,11 +276,15 @@ export function GestureGateScreen({
     }
   };
 
-  const handleDenyCurrent = () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    setDeniedMsg(
-      'It is necessary to allow all permissions for Tracker to work properly. Please tap Allow to continue.'
-    );
+  const handleSkipCurrent = () => {
+    setDeniedMsg('');
+    const nextIdx = PERMISSION_STEPS.findIndex((p, idx) => idx >= permStep && !permStatus[p.key]);
+    if (nextIdx === -1) {
+      setPermStep(0);
+      finishSetup();
+    } else {
+      setPermStep(nextIdx + 1);
+    }
   };
 
   const currentPerm = permStep >= 1 ? PERMISSION_STEPS[permStep - 1] : null;
@@ -656,7 +639,19 @@ export function GestureGateScreen({
                 style={[styles.continueBtn, { backgroundColor: theme.mainComp }]}
               >
                 <Text style={[styles.continueText, { color: theme.mainCompText }]}>
-                  Allow All Permissions &amp; Start →
+                  Set Up Optional Permissions →
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => finishSetup()}
+                style={[
+                  styles.offlinePillBtn,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.offlinePillText, { color: theme.textPrimary }]}>
+                  Skip for now &amp; Start
                 </Text>
               </Pressable>
             </View>
@@ -664,12 +659,12 @@ export function GestureGateScreen({
         )}
       </Animated.View>
 
-      {/* Mandatory Permission Prompt */}
+      {/* Optional Permission Prompt */}
       <Modal
         visible={currentPerm !== null}
         transparent
         animationType="fade"
-        onRequestClose={handleDenyCurrent}
+        onRequestClose={handleSkipCurrent}
       >
         <View style={styles.permModalBackdrop}>
           <View
@@ -715,7 +710,7 @@ export function GestureGateScreen({
 
             <View style={styles.permModalBtns}>
               <Pressable
-                onPress={handleDenyCurrent}
+                onPress={handleSkipCurrent}
                 style={[
                   styles.permModalBtn,
                   {
@@ -725,8 +720,8 @@ export function GestureGateScreen({
                   },
                 ]}
               >
-                <Text style={[styles.permModalBtnText, { color: theme.expense }]}>
-                  Deny
+                <Text style={[styles.permModalBtnText, { color: theme.textSecondary }]}>
+                  Skip
                 </Text>
               </Pressable>
               <Pressable

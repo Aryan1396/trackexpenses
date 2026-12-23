@@ -16,7 +16,10 @@ import {
   BUDGET_TEMPLATES,
   BudgetTemplateId,
   calculateSafeToSpend,
+  clampPaydayDay,
+  getSalaryCycleRange,
   SalaryPlanConfig,
+  validateSalaryPercentages,
 } from '../domain/salaryPlan';
 import { sanitizeAmountInput } from '../utils/format';
 
@@ -82,6 +85,10 @@ export function PlanScreen({
   const [templateId, setTemplateId] = useState<BudgetTemplateId>(
     salaryPlan?.templateId ?? '50_30_20'
   );
+  const [needsPctText, setNeedsPctText] = useState(String(salaryPlan?.needsPct ?? 50));
+  const [wantsPctText, setWantsPctText] = useState(String(salaryPlan?.wantsPct ?? 30));
+  const [savingsPctText, setSavingsPctText] = useState(String(salaryPlan?.savingsPct ?? 20));
+  const [planError, setPlanError] = useState('');
 
   const [billModal, setBillModal] = useState(false);
   const [billTitle, setBillTitle] = useState('');
@@ -92,12 +99,22 @@ export function PlanScreen({
   const [goalName, setGoalName] = useState('');
   const [goalTarget, setGoalTarget] = useState('');
 
+  const cycleRange = useMemo(
+    () => getSalaryCycleRange(salaryPlan?.paydayDay ?? 1, now),
+    [salaryPlan?.paydayDay, now]
+  );
+
   const spentThisCyclePaise = useMemo(
     () =>
       transactions
-        .filter((t) => t.type === 'expense' && t.date.startsWith(currentCycleKey))
+        .filter(
+          (t) =>
+            t.type === 'expense' &&
+            t.date >= cycleRange.cycleStart &&
+            t.date <= cycleRange.cycleEnd
+        )
         .reduce((sum, t) => sum + (t.amountPaise ?? toPaise(t.amount)), 0),
-    [transactions, currentCycleKey]
+    [transactions, cycleRange]
   );
 
   const unpaidBillsPaise = useMemo(
@@ -124,17 +141,25 @@ export function PlanScreen({
   );
 
   const handleSavePlan = async () => {
-    const tpl = BUDGET_TEMPLATES[templateId];
-    await onSaveSalaryPlan({
-      workspaceId,
-      takeHomeRupees: parseFloat(takeHomeText) || 0,
-      paydayDay: parseInt(paydayText, 10) || 1,
-      templateId,
-      needsPct: tpl.needsPct,
-      wantsPct: tpl.wantsPct,
-      savingsPct: tpl.savingsPct,
-    });
-    setSalaryModal(false);
+    const needsPct = parseFloat(needsPctText) || 0;
+    const wantsPct = parseFloat(wantsPctText) || 0;
+    const savingsPct = parseFloat(savingsPctText) || 0;
+    try {
+      validateSalaryPercentages(needsPct, wantsPct, savingsPct);
+      setPlanError('');
+      await onSaveSalaryPlan({
+        workspaceId,
+        takeHomeRupees: parseFloat(takeHomeText) || 0,
+        paydayDay: clampPaydayDay(parseInt(paydayText, 10) || 1),
+        templateId,
+        needsPct,
+        wantsPct,
+        savingsPct,
+      });
+      setSalaryModal(false);
+    } catch (err: any) {
+      setPlanError(err?.message || 'Percentages must total 100%.');
+    }
   };
 
   return (
@@ -376,7 +401,7 @@ export function PlanScreen({
               value={paydayText}
               onChangeText={(t) => setPaydayText(t.replace(/[^0-9]/g, '').slice(0, 2))}
               keyboardType="numeric"
-              placeholder="Payday day of month (1-28)"
+              placeholder="Payday day of month (1-31)"
               placeholderTextColor={theme.textSecondary}
               style={[
                 styles.input,
@@ -389,7 +414,16 @@ export function PlanScreen({
                 return (
                   <Pressable
                     key={id}
-                    onPress={() => setTemplateId(id)}
+                    onPress={() => {
+                      setPlanError('');
+                      setTemplateId(id);
+                      if (id !== 'custom') {
+                        const tpl = BUDGET_TEMPLATES[id];
+                        setNeedsPctText(String(tpl.needsPct));
+                        setWantsPctText(String(tpl.wantsPct));
+                        setSavingsPctText(String(tpl.savingsPct));
+                      }
+                    }}
                     style={[
                       styles.tplChip,
                       {
@@ -410,6 +444,55 @@ export function PlanScreen({
                 );
               })}
             </View>
+            {templateId === 'custom' && (
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TextInput
+                  value={needsPctText}
+                  onChangeText={(t) => {
+                    setPlanError('');
+                    setNeedsPctText(sanitizeAmountInput(t));
+                  }}
+                  keyboardType="numeric"
+                  placeholder="Needs %"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.input,
+                    { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                  ]}
+                />
+                <TextInput
+                  value={wantsPctText}
+                  onChangeText={(t) => {
+                    setPlanError('');
+                    setWantsPctText(sanitizeAmountInput(t));
+                  }}
+                  keyboardType="numeric"
+                  placeholder="Wants %"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.input,
+                    { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                  ]}
+                />
+                <TextInput
+                  value={savingsPctText}
+                  onChangeText={(t) => {
+                    setPlanError('');
+                    setSavingsPctText(sanitizeAmountInput(t));
+                  }}
+                  keyboardType="numeric"
+                  placeholder="Savings %"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.input,
+                    { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                  ]}
+                />
+              </View>
+            )}
+            {planError ? (
+              <Text style={[styles.itemSub, { color: theme.expense }]}>{planError}</Text>
+            ) : null}
             <View style={styles.modalActions}>
               <Pressable
                 onPress={() => setSalaryModal(false)}

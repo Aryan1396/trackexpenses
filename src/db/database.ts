@@ -25,7 +25,7 @@ import {
 } from '../types';
 import { fromPaise, toPaise } from '../domain/money';
 import { buildJournalPostings, EntryKind } from '../domain/accounting';
-import { BudgetTemplateId, SalaryPlanConfig } from '../domain/salaryPlan';
+import { BudgetTemplateId, clampPaydayDay, SalaryPlanConfig, validateSalaryPercentages } from '../domain/salaryPlan';
 import { calculateSplitBreakdown, SplitMethod } from '../domain/splitting';
 import { ParsedPartyImportRow } from '../domain/importReconcile';
 import { StaffRole } from '../domain/staffRoles';
@@ -332,6 +332,12 @@ export async function initDatabase(): Promise<void> {
   try {
     await db.execAsync("ALTER TABLE transactions ADD COLUMN entry_kind TEXT NOT NULL DEFAULT 'expense';");
   } catch {}
+  try {
+    await db.execAsync('ALTER TABLE transactions ADD COLUMN split_expense_id INTEGER;');
+  } catch {}
+  try {
+    await db.execAsync('ALTER TABLE khata_entries ADD COLUMN split_expense_id INTEGER;');
+  } catch {}
 
   const existingSettings = await db.getFirstAsync<{ id: number }>(
     'SELECT id FROM settings WHERE id = 1'
@@ -402,15 +408,51 @@ async function ensureDefaultWorkspaceAndAccounts(db: SQLite.SQLiteDatabase): Pro
   return { workspaceId: ws.id, cashAccountId: cash.id, bankAccountId: bank.id };
 }
 
+async function ensureWorkspaceDefaultAccounts(
+  db: SQLite.SQLiteDatabase,
+  workspaceId: number
+): Promise<{ cashAccountId: number; bankAccountId: number }> {
+  const now = new Date().toISOString();
+  let cash = await db.getFirstAsync<{ id: number }>(
+    "SELECT id FROM accounts WHERE workspace_id = ? AND kind = 'cash' AND is_archived = 0 ORDER BY id ASC LIMIT 1",
+    [workspaceId]
+  );
+  if (!cash) {
+    const res = await db.runAsync(
+      "INSERT INTO accounts (workspace_id, name, kind, opening_balance_paise, current_balance_paise, color, created_at) VALUES (?, 'Cash', 'cash', 0, 0, '#059669', ?)",
+      [workspaceId, now]
+    );
+    cash = { id: res.lastInsertRowId };
+  }
+
+  let bank = await db.getFirstAsync<{ id: number }>(
+    "SELECT id FROM accounts WHERE workspace_id = ? AND kind IN ('bank', 'savings', 'current') AND is_archived = 0 ORDER BY id ASC LIMIT 1",
+    [workspaceId]
+  );
+  if (!bank) {
+    const res = await db.runAsync(
+      "INSERT INTO accounts (workspace_id, name, kind, opening_balance_paise, current_balance_paise, color, created_at) VALUES (?, 'Bank / UPI', 'bank', 0, 0, '#5C3A21', ?)",
+      [workspaceId, now]
+    );
+    bank = { id: res.lastInsertRowId };
+  }
+  return { cashAccountId: cash.id, bankAccountId: bank.id };
+}
+
 async function resolveDefaultAccountId(
   db: SQLite.SQLiteDatabase,
+  workspaceId: number,
   paymentMode: PaymentMode,
   explicitAccountId?: number | null
 ): Promise<number> {
   if (typeof explicitAccountId === 'number' && explicitAccountId > 0) {
-    return explicitAccountId;
+    const owned = await db.getFirstAsync<{ id: number }>(
+      'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+      [explicitAccountId, workspaceId]
+    );
+    if (owned) return owned.id;
   }
-  const defaults = await ensureDefaultWorkspaceAndAccounts(db);
+  const defaults = await ensureWorkspaceDefaultAccounts(db, workspaceId);
   return paymentMode === 'Cash' ? defaults.cashAccountId : defaults.bankAccountId;
 }
 
@@ -436,6 +478,7 @@ async function writeBalancedJournalForTxn(
     kind: EntryKind;
     amountPaise: number;
     accountId: number;
+    toAccountId?: number | null;
     note: string;
     date: string;
     createdAt: string;
@@ -447,6 +490,7 @@ async function writeBalancedJournalForTxn(
     kind: params.kind,
     amountPaise: params.amountPaise,
     accountId: params.accountId,
+    toAccountId: params.toAccountId,
   });
 
   if (params.idempotencyKey) {
@@ -635,7 +679,7 @@ export async function addTransaction(input: {
   await db.withTransactionAsync(async () => {
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = input.workspaceId ?? defaults.workspaceId;
-    const accountId = await resolveDefaultAccountId(db, input.paymentMode, input.accountId);
+    const accountId = await resolveDefaultAccountId(db, workspaceId, input.paymentMode, input.accountId);
 
     const res = await db.runAsync(
       'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -687,6 +731,7 @@ export async function updateTransaction(
     type: EntryType;
     categoryId: number;
     paymentMode: PaymentMode;
+    accountId?: number | null;
     note: string;
   }
 ): Promise<void> {
@@ -699,14 +744,16 @@ export async function updateTransaction(
   await db.withTransactionAsync(async () => {
     const existing = await db.getFirstAsync<{
       workspace_id: number | null;
+      account_id: number | null;
       date: string;
       created_at: string;
-    }>('SELECT workspace_id, date, created_at FROM transactions WHERE id = ?', [id]);
+    }>('SELECT workspace_id, account_id, date, created_at FROM transactions WHERE id = ?', [id]);
     if (!existing) return;
 
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = existing.workspace_id ?? defaults.workspaceId;
-    const accountId = await resolveDefaultAccountId(db, data.paymentMode);
+    const preservedAccountId = data.accountId !== undefined ? data.accountId : existing.account_id;
+    const accountId = await resolveDefaultAccountId(db, workspaceId, data.paymentMode, preservedAccountId);
 
     await db.runAsync(
       'UPDATE transactions SET amount = ?, amount_paise = ?, type = ?, entry_kind = ?, account_id = ?, category_id = ?, payment_mode = ?, note = ? WHERE id = ?',
@@ -770,10 +817,35 @@ export async function updateTransactionRemark(
 export async function deleteTransaction(id: number): Promise<void> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
-    const existing = await db.getFirstAsync<{ workspace_id: number | null }>(
-      'SELECT workspace_id FROM transactions WHERE id = ?',
-      [id]
-    );
+    const existing = await db.getFirstAsync<{
+      workspace_id: number | null;
+      split_expense_id: number | null;
+    }>('SELECT workspace_id, split_expense_id FROM transactions WHERE id = ?', [id]);
+
+    if (existing?.split_expense_id) {
+      const splitId = existing.split_expense_id;
+      const linkedKhata = await db.getAllAsync<{
+        id: number;
+        person_id: number;
+        amount_paise: number;
+      }>('SELECT id, person_id, amount_paise FROM khata_entries WHERE split_expense_id = ?', [
+        splitId,
+      ]);
+      for (const k of linkedKhata) {
+        await db.runAsync(
+          'UPDATE khata_people SET net_balance_paise = net_balance_paise - ? WHERE id = ?',
+          [k.amount_paise, k.person_id]
+        );
+      }
+      await db.runAsync('DELETE FROM khata_entries WHERE split_expense_id = ?', [splitId]);
+      await db.runAsync(
+        'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE transaction_id = ?)',
+        [-splitId]
+      );
+      await db.runAsync('DELETE FROM ledger_entries WHERE transaction_id = ?', [-splitId]);
+      await db.runAsync('DELETE FROM split_expenses WHERE id = ?', [splitId]);
+    }
+
     await db.runAsync(
       'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE transaction_id = ?)',
       [id]
@@ -960,6 +1032,8 @@ export async function approvePendingTransaction(
   options?: {
     workspaceId?: number;
     entryKind?: EntryKind;
+    accountId?: number | null;
+    toAccountId?: number | null;
     rememberRule?: boolean;
   }
 ): Promise<void> {
@@ -989,8 +1063,11 @@ export async function approvePendingTransaction(
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = options?.workspaceId ?? defaults.workspaceId;
     const entryKind: EntryKind = options?.entryKind ?? 'expense';
+    if (entryKind === 'self_transfer' && options?.accountId && options?.toAccountId && options.accountId === options.toAccountId) {
+      throw new Error('Source and destination accounts must be different for self-transfer.');
+    }
     const uiType: EntryType = entryKind === 'income' || entryKind === 'refund' ? 'income' : 'expense';
-    const accountId = await resolveDefaultAccountId(db, row.payment_mode);
+    const accountId = await resolveDefaultAccountId(db, workspaceId, row.payment_mode, options?.accountId);
 
     const res = await db.runAsync(
       'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -1015,6 +1092,7 @@ export async function approvePendingTransaction(
       kind: entryKind,
       amountPaise,
       accountId,
+      toAccountId: options?.toAccountId,
       note: finalNote,
       date: row.date,
       createdAt,
@@ -1042,26 +1120,103 @@ export interface TrackerBackupPayload {
   transactions: Transaction[];
   pendingTransactions: PendingTransaction[];
   merchantRules: Array<[string, number]>;
+  workspaces?: Workspace[];
+  accounts?: Account[];
+  ledgerEntries?: Array<Record<string, any>>;
+  ledgerPostings?: Array<Record<string, any>>;
+  salaryPlans?: Array<Record<string, any>>;
+  savingsGoals?: Array<Record<string, any>>;
+  recurringBills?: Array<Record<string, any>>;
+  khataPeople?: Array<Record<string, any>>;
+  khataEntries?: Array<Record<string, any>>;
+  splitGroups?: Array<Record<string, any>>;
+  splitExpenses?: Array<Record<string, any>>;
+  businessParties?: Array<Record<string, any>>;
+  businessPartyEntries?: Array<Record<string, any>>;
+  dailyClosings?: Array<Record<string, any>>;
+  businessStaff?: Array<Record<string, any>>;
 }
 
 export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
-  const [settings, categories, transactions, pendingTransactions, rulesMap] =
-    await Promise.all([
-      getSettings(),
-      getCategories(),
-      getTransactions(),
-      getPendingTransactions(),
-      getMerchantRules(),
-    ]);
+  const db = await getDb();
+  const [
+    settings,
+    categories,
+    transactions,
+    pendingTransactions,
+    rulesMap,
+    workspaces,
+    accounts,
+    ledgerEntries,
+    ledgerPostings,
+    salaryPlans,
+    savingsGoals,
+    recurringBills,
+    khataPeople,
+    khataEntries,
+    splitGroups,
+    splitExpenses,
+    businessParties,
+    businessPartyEntries,
+    dailyClosings,
+    businessStaff,
+  ] = await Promise.all([
+    getSettings(),
+    getCategories(),
+    getTransactions(),
+    getPendingTransactions(),
+    getMerchantRules(),
+    getWorkspaces(),
+    db.getAllAsync<any>('SELECT * FROM accounts ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM ledger_entries ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM ledger_postings ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM salary_plans ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM savings_goals ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM recurring_bills ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM khata_people ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM khata_entries ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM split_groups ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM split_expenses ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM business_parties ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM business_party_entries ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM daily_closings ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM business_staff ORDER BY id ASC'),
+  ]);
 
   return {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     settings,
     categories,
     transactions,
     pendingTransactions,
     merchantRules: Array.from(rulesMap.entries()),
+    workspaces,
+    accounts: accounts.map((r: any) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      name: r.name,
+      kind: r.kind,
+      maskedId: r.masked_id,
+      openingBalancePaise: r.opening_balance_paise,
+      currentBalancePaise: r.current_balance_paise,
+      color: r.color,
+      isArchived: r.is_archived === 1,
+      createdAt: r.created_at,
+    })),
+    ledgerEntries,
+    ledgerPostings,
+    salaryPlans,
+    savingsGoals,
+    recurringBills,
+    khataPeople,
+    khataEntries,
+    splitGroups,
+    splitExpenses,
+    businessParties,
+    businessPartyEntries,
+    dailyClosings,
+    businessStaff,
   };
 }
 
@@ -1080,6 +1235,47 @@ export async function restoreBackupSnapshot(
     await db.runAsync('DELETE FROM pending_transactions');
     await db.runAsync('DELETE FROM merchant_rules');
     await db.runAsync('DELETE FROM categories');
+    await db.runAsync('DELETE FROM salary_plans');
+    await db.runAsync('DELETE FROM savings_goals');
+    await db.runAsync('DELETE FROM recurring_bills');
+    await db.runAsync('DELETE FROM khata_entries');
+    await db.runAsync('DELETE FROM khata_people');
+    await db.runAsync('DELETE FROM split_expenses');
+    await db.runAsync('DELETE FROM split_groups');
+    await db.runAsync('DELETE FROM business_party_entries');
+    await db.runAsync('DELETE FROM business_parties');
+    await db.runAsync('DELETE FROM daily_closings');
+    await db.runAsync('DELETE FROM business_staff');
+
+    if (Array.isArray(payload.workspaces) && payload.workspaces.length > 0) {
+      await db.runAsync('DELETE FROM accounts');
+      await db.runAsync('DELETE FROM workspaces');
+      for (const w of payload.workspaces) {
+        await db.runAsync(
+          'INSERT INTO workspaces (id, name, type, currency, is_default, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [w.id, w.name, w.type, w.currency || '₹', w.isDefault ? 1 : 0, w.createdAt || new Date().toISOString()]
+        );
+      }
+      if (Array.isArray(payload.accounts)) {
+        for (const a of payload.accounts) {
+          await db.runAsync(
+            'INSERT INTO accounts (id, workspace_id, name, kind, masked_id, opening_balance_paise, current_balance_paise, color, is_archived, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+              a.id,
+              a.workspaceId,
+              a.name,
+              a.kind,
+              a.maskedId || '',
+              a.openingBalancePaise ?? 0,
+              a.currentBalancePaise ?? 0,
+              a.color || '#5C3A21',
+              a.isArchived ? 1 : 0,
+              a.createdAt || new Date().toISOString(),
+            ]
+          );
+        }
+      }
+    }
 
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
 
@@ -1090,43 +1286,144 @@ export async function restoreBackupSnapshot(
       );
     }
 
+    const hasFullLedger =
+      Array.isArray(payload.ledgerEntries) && Array.isArray(payload.ledgerPostings);
+
     for (const t of payload.transactions) {
       const amountPaise = t.amountPaise ?? toPaise(t.amount);
       const paymentMode = t.paymentMode || 'UPI';
-      const accountId = await resolveDefaultAccountId(db, paymentMode, t.accountId);
+      const wsId = t.workspaceId ?? defaults.workspaceId;
+      const accountId = await resolveDefaultAccountId(db, wsId, paymentMode, t.accountId);
       const kind: EntryKind = t.entryKind ?? (t.type === 'income' ? 'income' : 'expense');
       const createdAt = t.createdAt || new Date().toISOString();
 
       await db.runAsync(
-        'INSERT INTO transactions (id, amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO transactions (id, amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at, split_expense_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           t.id,
           fromPaise(amountPaise),
           amountPaise,
           t.type,
           kind,
-          t.workspaceId ?? defaults.workspaceId,
+          wsId,
           accountId,
           t.categoryId,
           paymentMode,
           t.note || '',
           t.date,
           createdAt,
+          (t as any).splitExpenseId ?? null,
         ]
       );
 
-      await writeBalancedJournalForTxn(db, {
-        workspaceId: t.workspaceId ?? defaults.workspaceId,
-        transactionId: t.id,
-        kind,
-        amountPaise,
-        accountId,
-        note: t.note || '',
-        date: t.date,
-        createdAt,
-        idempotencyKey: `restore-txn-${t.id}`,
-      });
+      if (!hasFullLedger) {
+        await writeBalancedJournalForTxn(db, {
+          workspaceId: wsId,
+          transactionId: t.id,
+          kind,
+          amountPaise,
+          accountId,
+          note: t.note || '',
+          date: t.date,
+          createdAt,
+          idempotencyKey: `restore-txn-${t.id}`,
+        });
+      }
     }
+
+    if (hasFullLedger) {
+      for (const le of payload.ledgerEntries!) {
+        await db.runAsync(
+          'INSERT INTO ledger_entries (id, workspace_id, idempotency_key, entry_kind, total_paise, transaction_id, party_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [
+            le.id,
+            le.workspace_id,
+            le.idempotency_key ?? null,
+            le.entry_kind,
+            le.total_paise,
+            le.transaction_id ?? null,
+            le.party_id ?? null,
+            le.note ?? '',
+            le.date,
+            le.created_at,
+          ]
+        );
+      }
+      for (const lp of payload.ledgerPostings!) {
+        await db.runAsync(
+          'INSERT INTO ledger_postings (id, entry_id, account_id, ledger_bucket, delta_paise, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [lp.id, lp.entry_id, lp.account_id ?? null, lp.ledger_bucket, lp.delta_paise, lp.created_at]
+        );
+      }
+    }
+
+    for (const sp of payload.salaryPlans ?? []) {
+      await db.runAsync(
+        'INSERT INTO salary_plans (id, workspace_id, take_home_paise, payday_day, template_id, needs_pct, wants_pct, savings_pct, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [sp.id, sp.workspace_id, sp.take_home_paise, sp.payday_day, sp.template_id, sp.needs_pct, sp.wants_pct, sp.savings_pct, sp.updated_at]
+      );
+    }
+    for (const g of payload.savingsGoals ?? []) {
+      await db.runAsync(
+        'INSERT INTO savings_goals (id, workspace_id, name, target_paise, current_paise, target_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [g.id, g.workspace_id, g.name, g.target_paise, g.current_paise, g.target_date ?? '', g.created_at]
+      );
+    }
+    for (const b of payload.recurringBills ?? []) {
+      await db.runAsync(
+        'INSERT INTO recurring_bills (id, workspace_id, title, amount_paise, due_day, paid_cycle_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [b.id, b.workspace_id, b.title, b.amount_paise, b.due_day, b.paid_cycle_key ?? '', b.created_at]
+      );
+    }
+    for (const kp of payload.khataPeople ?? []) {
+      await db.runAsync(
+        'INSERT INTO khata_people (id, workspace_id, name, phone, net_balance_paise, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [kp.id, kp.workspace_id, kp.name, kp.phone ?? '', kp.net_balance_paise ?? 0, kp.created_at]
+      );
+    }
+    for (const ke of payload.khataEntries ?? []) {
+      await db.runAsync(
+        'INSERT INTO khata_entries (id, workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at, split_expense_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [ke.id, ke.workspace_id, ke.person_id, ke.direction, ke.amount_paise, ke.payment_mode, ke.note ?? '', ke.date, ke.created_at, ke.split_expense_id ?? null]
+      );
+    }
+    for (const sg of payload.splitGroups ?? []) {
+      await db.runAsync(
+        'INSERT INTO split_groups (id, workspace_id, name, group_type, created_at) VALUES (?, ?, ?, ?, ?)',
+        [sg.id, sg.workspace_id, sg.name, sg.group_type ?? 'friends', sg.created_at]
+      );
+    }
+    for (const se of payload.splitExpenses ?? []) {
+      await db.runAsync(
+        'INSERT INTO split_expenses (id, workspace_id, group_id, title, total_paise, your_share_paise, method, payment_mode, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [se.id, se.workspace_id, se.group_id ?? null, se.title, se.total_paise, se.your_share_paise, se.method, se.payment_mode, se.date, se.created_at]
+      );
+    }
+    for (const bp of payload.businessParties ?? []) {
+      await db.runAsync(
+        'INSERT INTO business_parties (id, workspace_id, name, phone, address, party_type, net_balance_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [bp.id, bp.workspace_id, bp.name, bp.phone ?? '', bp.address ?? '', bp.party_type ?? 'customer', bp.net_balance_paise ?? 0, bp.created_at]
+      );
+    }
+    for (const be of payload.businessPartyEntries ?? []) {
+      await db.runAsync(
+        'INSERT INTO business_party_entries (id, workspace_id, party_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [be.id, be.workspace_id, be.party_id, be.direction, be.amount_paise, be.payment_mode, be.note ?? '', be.date, be.created_at]
+      );
+    }
+    for (const dc of payload.dailyClosings ?? []) {
+      await db.runAsync(
+        'INSERT INTO daily_closings (id, workspace_id, date, opening_cash_paise, expected_closing_paise, counted_cash_paise, difference_paise, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [dc.id, dc.workspace_id, dc.date, dc.opening_cash_paise, dc.expected_closing_paise, dc.counted_cash_paise, dc.difference_paise, dc.note ?? '', dc.created_at]
+      );
+    }
+    for (const bs of payload.businessStaff ?? []) {
+      await db.runAsync(
+        'INSERT INTO business_staff (id, workspace_id, name, phone, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [bs.id, bs.workspace_id, bs.name, bs.phone ?? '', bs.role, bs.created_at]
+      );
+    }
+
     await recalculateAllAccountBalances(db);
 
     if (Array.isArray(payload.pendingTransactions)) {
@@ -1404,6 +1701,7 @@ export async function saveSalaryPlan(input: {
   wantsPct: number;
   savingsPct: number;
 }): Promise<void> {
+  validateSalaryPercentages(input.needsPct, input.wantsPct, input.savingsPct);
   const db = await getDb();
   const now = new Date().toISOString();
   await db.runAsync(
@@ -1420,7 +1718,7 @@ export async function saveSalaryPlan(input: {
     [
       input.workspaceId,
       toPaise(input.takeHomeRupees),
-      Math.max(1, Math.min(28, Math.round(input.paydayDay || 1))),
+      clampPaydayDay(input.paydayDay),
       input.templateId,
       input.needsPct,
       input.wantsPct,
@@ -1672,7 +1970,7 @@ export async function addKhataEntry(input: {
       [deltaPaise, input.personId]
     );
 
-    const accountId = await resolveDefaultAccountId(db, mode);
+    const accountId = await resolveDefaultAccountId(db, input.workspaceId, mode);
     const kind = khataDirectionToEntryKind(input.direction);
     const postings = buildJournalPostings({
       kind,
@@ -1783,6 +2081,7 @@ export async function recordSplitExpense(input: {
   totalRupees: number;
   method: SplitMethod;
   includeYou: boolean;
+  yourValue?: number;
   participants: Array<{ personId: number; name: string; value?: number }>;
   categoryId: number;
   paymentMode: PaymentMode;
@@ -1791,7 +2090,7 @@ export async function recordSplitExpense(input: {
   const totalPaise = toPaise(input.totalRupees);
   const participantsList = [
     ...(input.includeYou
-      ? [{ participantId: 'you', name: 'You', isYou: true, value: undefined }]
+      ? [{ participantId: 'you', name: 'You', isYou: true, value: input.yourValue }]
       : []),
     ...input.participants.map((p) => ({
       participantId: `person:${p.personId}`,
@@ -1813,9 +2112,9 @@ export async function recordSplitExpense(input: {
   const title = input.title.trim() || 'Shared Expense';
 
   await db.withTransactionAsync(async () => {
-    const accountId = await resolveDefaultAccountId(db, input.paymentMode);
+    const accountId = await resolveDefaultAccountId(db, input.workspaceId, input.paymentMode);
 
-    await db.runAsync(
+    const splitRes = await db.runAsync(
       'INSERT INTO split_expenses (workspace_id, group_id, title, total_paise, your_share_paise, method, payment_mode, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         input.workspaceId,
@@ -1829,10 +2128,11 @@ export async function recordSplitExpense(input: {
         now,
       ]
     );
+    const splitId = splitRes.lastInsertRowId;
 
     if (breakdown.yourExpensePaise > 0) {
       const txnRes = await db.runAsync(
-        'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at, split_expense_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           fromPaise(breakdown.yourExpensePaise),
           breakdown.yourExpensePaise,
@@ -1845,6 +2145,7 @@ export async function recordSplitExpense(input: {
           `${title} (Your split)`,
           dateStr,
           now,
+          splitId,
         ]
       );
       await writeBalancedJournalForTxn(db, {
@@ -1865,7 +2166,7 @@ export async function recordSplitExpense(input: {
       if (!Number.isFinite(personId)) continue;
 
       await db.runAsync(
-        "INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, 'you_gave', ?, ?, ?, ?, ?)",
+        "INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at, split_expense_id) VALUES (?, ?, 'you_gave', ?, ?, ?, ?, ?, ?)",
         [
           input.workspaceId,
           personId,
@@ -1874,6 +2175,7 @@ export async function recordSplitExpense(input: {
           `${title} (Split)`,
           dateStr,
           now,
+          splitId,
         ]
       );
       await db.runAsync(
@@ -1887,8 +2189,8 @@ export async function recordSplitExpense(input: {
         accountId,
       });
       const ledgerRes = await db.runAsync(
-        "INSERT INTO ledger_entries (workspace_id, entry_kind, total_paise, party_id, note, date, created_at) VALUES (?, 'loan_given', ?, ?, ?, ?, ?)",
-        [input.workspaceId, alloc.sharePaise, personId, `${title} (Split)`, dateStr, now]
+        "INSERT INTO ledger_entries (workspace_id, entry_kind, total_paise, transaction_id, party_id, note, date, created_at) VALUES (?, 'loan_given', ?, ?, ?, ?, ?, ?)",
+        [input.workspaceId, alloc.sharePaise, -splitId, personId, `${title} (Split)`, dateStr, now]
       );
       for (const line of postings) {
         await db.runAsync(
@@ -2033,7 +2335,7 @@ export async function addBusinessPartyEntry(input: {
 
     // Cash/bank movement only occurs on actual payment/collection, not on credit udhaar/purchase.
     if (input.direction === 'receive_payment' || input.direction === 'pay_supplier') {
-      const accountId = await resolveDefaultAccountId(db, mode);
+      const accountId = await resolveDefaultAccountId(db, input.workspaceId, mode);
       const kind: EntryKind =
         input.direction === 'receive_payment' ? 'loan_repayment_received' : 'loan_repayment_paid';
       const postings = buildJournalPostings({ kind, amountPaise, accountId });

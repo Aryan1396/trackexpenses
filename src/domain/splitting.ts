@@ -75,8 +75,19 @@ export function calculateSplitBreakdown(params: {
     if (exactSum !== totalPaise) {
       throw new Error(`Exact shares (${exactSum}) must equal total (${totalPaise}).`);
     }
+  } else if (params.method === 'percentage') {
+    const pcts = params.participants.map((p) => Math.max(0, Number(p.value ?? 0)));
+    const pctSum = Math.round(pcts.reduce((a, b) => a + b, 0) * 100) / 100;
+    if (Math.abs(pctSum - 100) > 0.01) {
+      throw new Error(`Percentages must total 100% (currently ${pctSum}%).`);
+    }
+    shares = splitWeightedPaise(totalPaise, pcts);
   } else {
     const weights = params.participants.map((p) => Math.max(0, Number(p.value ?? 0)));
+    const weightSum = weights.reduce((a, b) => a + b, 0);
+    if (weightSum <= 0) {
+      throw new Error('Shares must be greater than 0.');
+    }
     shares = splitWeightedPaise(totalPaise, weights);
   }
 

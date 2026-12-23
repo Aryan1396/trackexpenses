@@ -469,7 +469,7 @@ function TackerAppContent() {
     );
   }
 
-  if (!settings.profileDone || !permsGranted) {
+  if (!settings.profileDone) {
     return (
       <View style={[styles.root, { backgroundColor: theme.bgCanvas }]}>
         <StatusBar style={settings.themeMode === 'dark' ? 'light' : 'dark'} />
@@ -478,7 +478,6 @@ function TackerAppContent() {
           initialName={settings.userName}
           initialBudget={settings.monthlyBudget}
           profileDone={settings.profileDone}
-          requirePermissionsNow={Boolean(settings.profileDone && !permsGranted)}
           onSaveProfile={async (data) => {
             await handleUpdateSettings({
               userName: data.userName,
@@ -790,6 +789,7 @@ function TackerAppContent() {
                 currency={settings.currency}
                 categories={categories}
                 workspaces={workspaces}
+                accounts={accounts}
                 activeWorkspaceId={settings.activeWorkspaceId ?? 1}
                 pendingTransactions={pendingTransactions}
                 onApprovePending={async (pendingId, categoryId, remark, options) => {

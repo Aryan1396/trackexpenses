@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Category, PendingTransaction, Workspace } from '../types';
+import { Account, Category, PendingTransaction, Workspace } from '../types';
 import { EntryKind } from '../domain/accounting';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
@@ -12,6 +12,7 @@ interface PendingScreenProps {
   currency: string;
   categories: Category[];
   workspaces?: Workspace[];
+  accounts?: Account[];
   activeWorkspaceId?: number;
   pendingTransactions: PendingTransaction[];
   onApprovePending: (
@@ -21,6 +22,8 @@ interface PendingScreenProps {
     options?: {
       workspaceId?: number;
       entryKind?: EntryKind;
+      accountId?: number | null;
+      toAccountId?: number | null;
       rememberRule?: boolean;
     }
   ) => void;
@@ -32,6 +35,7 @@ export function PendingScreen({
   currency,
   categories,
   workspaces = [],
+  accounts = [],
   activeWorkspaceId = 1,
   pendingTransactions,
   onApprovePending,
@@ -40,6 +44,8 @@ export function PendingScreen({
   const [remarks, setRemarks] = useState<Record<number, string>>({});
   const [kinds, setKinds] = useState<Record<number, EntryKind>>({});
   const [wsSelection, setWsSelection] = useState<Record<number, number>>({});
+  const [fromAccMap, setFromAccMap] = useState<Record<number, number>>({});
+  const [toAccMap, setToAccMap] = useState<Record<number, number>>({});
   const [rememberMap, setRememberMap] = useState<Record<number, boolean>>({});
 
   return (
@@ -202,6 +208,60 @@ export function PendingScreen({
                   </ScrollView>
                 )}
 
+                {(kinds[p.id] ?? 'expense') === 'self_transfer' && accounts.length >= 2 && (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                      From Account → To Account
+                    </Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                      {accounts.map((a) => {
+                        const fromId = fromAccMap[p.id] ?? accounts[0].id;
+                        const active = fromId === a.id;
+                        return (
+                          <Pressable
+                            key={`p-from-${p.id}-${a.id}`}
+                            onPress={() => setFromAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
+                            style={[
+                              styles.miniChip,
+                              {
+                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                borderColor: active ? theme.mainComp : theme.border,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
+                              From: {a.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                      {accounts.map((a) => {
+                        const toId = toAccMap[p.id] ?? accounts[1].id;
+                        const active = toId === a.id;
+                        return (
+                          <Pressable
+                            key={`p-to-${p.id}-${a.id}`}
+                            onPress={() => setToAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
+                            style={[
+                              styles.miniChip,
+                              {
+                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                borderColor: active ? theme.mainComp : theme.border,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
+                              To: {a.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                )}
+
                 <Pressable
                   onPress={() =>
                     setRememberMap((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
@@ -229,18 +289,26 @@ export function PendingScreen({
                   {categories.map((c) => (
                     <Pressable
                       key={c.id}
-                      onPress={() =>
+                      onPress={() => {
+                        const selectedKind = kinds[p.id] ?? 'expense';
+                        const fromAcc = fromAccMap[p.id] ?? accounts[0]?.id ?? null;
+                        const toAcc = toAccMap[p.id] ?? accounts[1]?.id ?? null;
+                        if (selectedKind === 'self_transfer' && fromAcc && toAcc && fromAcc === toAcc) {
+                          return;
+                        }
                         onApprovePending(
                           p.id,
                           c.id,
                           currentRemark.trim() || p.note || 'Auto-logged',
                           {
                             workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
-                            entryKind: kinds[p.id] ?? 'expense',
+                            entryKind: selectedKind,
+                            accountId: selectedKind === 'self_transfer' ? fromAcc : undefined,
+                            toAccountId: selectedKind === 'self_transfer' ? toAcc : undefined,
                             rememberRule: Boolean(rememberMap[p.id]),
                           }
-                        )
-                      }
+                        );
+                      }}
                       style={[
                         styles.catChip,
                         { backgroundColor: theme.bgSubtle, borderColor: theme.border },

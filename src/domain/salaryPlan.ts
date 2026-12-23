@@ -4,7 +4,7 @@ export interface SalaryPlanConfig {
   id: number;
   workspaceId: number;
   takeHomePaise: number;
-  paydayDay: number; // 1..28
+  paydayDay: number; // 1..31
   templateId: BudgetTemplateId;
   needsPct: number;
   wantsPct: number;
@@ -14,6 +14,8 @@ export interface SalaryPlanConfig {
 
 export interface SafeToSpendResult {
   configured: boolean;
+  cycleStart: string;
+  cycleEnd: string;
   daysUntilPayday: number;
   needsBudgetPaise: number;
   wantsBudgetPaise: number;
@@ -51,15 +53,74 @@ export const BUDGET_TEMPLATES: Record<
   },
 };
 
-export function getDaysUntilPayday(paydayDay: number, now = new Date()): number {
-  const safeDay = Math.max(1, Math.min(28, Math.round(paydayDay || 1)));
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  let nextPayday = new Date(now.getFullYear(), now.getMonth(), safeDay);
-  if (nextPayday.getTime() <= today.getTime()) {
-    nextPayday = new Date(now.getFullYear(), now.getMonth() + 1, safeDay);
+export function clampPaydayDay(paydayDay: number): number {
+  const n = Math.round(paydayDay || 1);
+  return Math.max(1, Math.min(31, n));
+}
+
+export function validateSalaryPercentages(
+  needsPct: number,
+  wantsPct: number,
+  savingsPct: number
+): void {
+  if (needsPct < 0 || wantsPct < 0 || savingsPct < 0) {
+    throw new Error('Salary percentages cannot be negative.');
   }
-  const diffMs = nextPayday.getTime() - today.getTime();
-  return Math.max(1, Math.round(diffMs / 86_400_000));
+  const total = Math.round((needsPct + wantsPct + savingsPct) * 100) / 100;
+  if (Math.abs(total - 100) > 0.01) {
+    throw new Error(`Needs + Wants + Savings must equal 100% (currently ${total}%).`);
+  }
+}
+
+function resolvePaydayInMonth(year: number, monthIndex: number, paydayDay: number): Date {
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const effectiveDay = Math.min(clampPaydayDay(paydayDay), daysInMonth);
+  return new Date(year, monthIndex, effectiveDay);
+}
+
+function formatIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getSalaryCycleRange(
+  paydayDay: number,
+  now = new Date()
+): { cycleStart: string; cycleEnd: string; daysUntilPayday: number } {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const thisMonthPayday = resolvePaydayInMonth(now.getFullYear(), now.getMonth(), paydayDay);
+
+  let cycleStartDate: Date;
+  let nextPaydayDate: Date;
+  if (today.getTime() >= thisMonthPayday.getTime()) {
+    cycleStartDate = thisMonthPayday;
+    nextPaydayDate = resolvePaydayInMonth(now.getFullYear(), now.getMonth() + 1, paydayDay);
+  } else {
+    cycleStartDate = resolvePaydayInMonth(now.getFullYear(), now.getMonth() - 1, paydayDay);
+    nextPaydayDate = thisMonthPayday;
+  }
+
+  const cycleEndDate = new Date(
+    nextPaydayDate.getFullYear(),
+    nextPaydayDate.getMonth(),
+    nextPaydayDate.getDate() - 1
+  );
+  const daysUntilPayday = Math.max(
+    1,
+    Math.round((nextPaydayDate.getTime() - today.getTime()) / 86_400_000)
+  );
+
+  return {
+    cycleStart: formatIsoDate(cycleStartDate),
+    cycleEnd: formatIsoDate(cycleEndDate),
+    daysUntilPayday,
+  };
+}
+
+export function getDaysUntilPayday(paydayDay: number, now = new Date()): number {
+  return getSalaryCycleRange(paydayDay, now).daysUntilPayday;
 }
 
 export function calculateSafeToSpend(params: {
@@ -73,10 +134,17 @@ export function calculateSafeToSpend(params: {
   now?: Date;
 }): SafeToSpendResult {
   const takeHome = Math.max(0, Math.round(params.takeHomePaise));
+  const { cycleStart, cycleEnd, daysUntilPayday } = getSalaryCycleRange(
+    params.paydayDay,
+    params.now
+  );
+
   if (takeHome <= 0) {
     return {
       configured: false,
-      daysUntilPayday: getDaysUntilPayday(params.paydayDay, params.now),
+      cycleStart,
+      cycleEnd,
+      daysUntilPayday,
       needsBudgetPaise: 0,
       wantsBudgetPaise: 0,
       savingsTargetPaise: 0,
@@ -87,14 +155,14 @@ export function calculateSafeToSpend(params: {
     };
   }
 
-  const daysUntilPayday = getDaysUntilPayday(params.paydayDay, params.now);
+  validateSalaryPercentages(params.needsPct, params.wantsPct, params.savingsPct);
+
   const needsBudgetPaise = Math.round((takeHome * params.needsPct) / 100);
   const wantsBudgetPaise = Math.round((takeHome * params.wantsPct) / 100);
   const savingsTargetPaise = Math.max(0, takeHome - needsBudgetPaise - wantsBudgetPaise);
   const unpaidBillsPaise = Math.max(0, Math.round(params.unpaidBillsPaise));
   const spentThisCyclePaise = Math.max(0, Math.round(params.spentThisCyclePaise));
 
-  // Spendable pool = Take-home - Savings target - Unpaid upcoming bills - Already spent this cycle
   const safeToSpendPaise =
     takeHome - savingsTargetPaise - unpaidBillsPaise - spentThisCyclePaise;
   const dailySafePaise =
@@ -102,6 +170,8 @@ export function calculateSafeToSpend(params: {
 
   return {
     configured: true,
+    cycleStart,
+    cycleEnd,
     daysUntilPayday,
     needsBudgetPaise,
     wantsBudgetPaise,

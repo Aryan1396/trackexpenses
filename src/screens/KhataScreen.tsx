@@ -41,7 +41,8 @@ interface KhataScreenProps {
     totalRupees: number;
     method: SplitMethod;
     includeYou: boolean;
-    participants: Array<{ personId: number; name: string }>;
+    yourValue?: number;
+    participants: Array<{ personId: number; name: string; value?: number }>;
     categoryId: number;
     paymentMode: PaymentMode;
   }) => Promise<void>;
@@ -70,7 +71,10 @@ export function KhataScreen({
   const [splitModal, setSplitModal] = useState(false);
   const [splitTitle, setSplitTitle] = useState('');
   const [splitAmt, setSplitAmt] = useState('');
+  const [splitMethod, setSplitMethod] = useState<SplitMethod>('equal');
   const [splitSelectedIds, setSplitSelectedIds] = useState<number[]>([]);
+  const [splitValues, setSplitValues] = useState<Record<string, string>>({});
+  const [splitError, setSplitError] = useState('');
   const [splitIncludeYou, setSplitIncludeYou] = useState(true);
   const [splitMode, setSplitMode] = useState<PaymentMode>('UPI');
   const [splitGroupId, setSplitGroupId] = useState<number | null>(groups[0]?.id ?? null);
@@ -391,6 +395,9 @@ export function KhataScreen({
               <Pressable
                 onPress={() => {
                   setSplitSelectedIds([]);
+                  setSplitMethod('equal');
+                  setSplitValues({});
+                  setSplitError('');
                   setSplitTitle('');
                   setSplitAmt('');
                   setSplitModal(true);
@@ -702,29 +709,131 @@ export function KhataScreen({
               })}
             </View>
 
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(
+                [
+                  { id: 'equal', label: 'Equal' },
+                  { id: 'exact', label: 'Exact ₹' },
+                  { id: 'percentage', label: '%' },
+                  { id: 'shares', label: 'Shares' },
+                ] as Array<{ id: SplitMethod; label: string }>
+              ).map((m) => (
+                <Pressable
+                  key={m.id}
+                  onPress={() => {
+                    setSplitError('');
+                    setSplitMethod(m.id);
+                  }}
+                  style={[
+                    styles.modeChip,
+                    {
+                      backgroundColor: splitMethod === m.id ? theme.mainComp : theme.bgSubtle,
+                      borderColor: splitMethod === m.id ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.modeText,
+                      { color: splitMethod === m.id ? theme.mainCompText : theme.textPrimary },
+                    ]}
+                  >
+                    {m.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {splitMethod !== 'equal' && (
+              <View style={{ gap: 6 }}>
+                {splitIncludeYou && (
+                  <View style={styles.rowBetween}>
+                    <Text style={[styles.itemSub, { color: theme.textPrimary }]}>You</Text>
+                    <TextInput
+                      value={splitValues.you ?? ''}
+                      onChangeText={(t) => {
+                        setSplitError('');
+                        setSplitValues((prev) => ({ ...prev, you: sanitizeAmountInput(t) }));
+                      }}
+                      keyboardType="numeric"
+                      placeholder={splitMethod === 'percentage' ? '%' : splitMethod === 'shares' ? 'Shares' : currency}
+                      placeholderTextColor={theme.textSecondary}
+                      style={[
+                        styles.input,
+                        { width: 110, paddingVertical: 6, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                      ]}
+                    />
+                  </View>
+                )}
+                {people
+                  .filter((p) => splitSelectedIds.includes(p.id))
+                  .map((p) => {
+                    const key = `person:${p.id}`;
+                    return (
+                      <View key={`val-${p.id}`} style={styles.rowBetween}>
+                        <Text style={[styles.itemSub, { color: theme.textPrimary }]}>{p.name}</Text>
+                        <TextInput
+                          value={splitValues[key] ?? ''}
+                          onChangeText={(t) => {
+                            setSplitError('');
+                            setSplitValues((prev) => ({ ...prev, [key]: sanitizeAmountInput(t) }));
+                          }}
+                          keyboardType="numeric"
+                          placeholder={splitMethod === 'percentage' ? '%' : splitMethod === 'shares' ? 'Shares' : currency}
+                          placeholderTextColor={theme.textSecondary}
+                          style={[
+                            styles.input,
+                            { width: 110, paddingVertical: 6, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                          ]}
+                        />
+                      </View>
+                    );
+                  })}
+              </View>
+            )}
+
             {(() => {
               const totalPaise = toPaise(parseFloat(splitAmt) || 0);
               const selectedPeople = people.filter((p) => splitSelectedIds.includes(p.id));
               if (totalPaise <= 0 || selectedPeople.length === 0) return null;
-              const preview = calculateSplitBreakdown({
-                totalPaise,
-                method: 'equal',
-                participants: [
-                  ...(splitIncludeYou ? [{ participantId: 'you', name: 'You', isYou: true }] : []),
-                  ...selectedPeople.map((p) => ({
-                    participantId: `person:${p.id}`,
-                    name: p.name,
-                    isYou: false,
-                  })),
-                ],
-              });
-              return (
-                <Text style={[styles.itemSub, { color: theme.income }]}>
-                  Your expense: {formatPaise(preview.yourExpensePaise, currency)} • You will receive:{' '}
-                  {formatPaise(preview.totalReceivablePaise, currency)}
-                </Text>
-              );
+              const toVal = (raw: string | undefined) => {
+                const n = parseFloat(raw ?? '') || 0;
+                return splitMethod === 'exact' ? toPaise(n) : n;
+              };
+              try {
+                const preview = calculateSplitBreakdown({
+                  totalPaise,
+                  method: splitMethod,
+                  participants: [
+                    ...(splitIncludeYou
+                      ? [{ participantId: 'you', name: 'You', isYou: true, value: toVal(splitValues.you) }]
+                      : []),
+                    ...selectedPeople.map((p) => ({
+                      participantId: `person:${p.id}`,
+                      name: p.name,
+                      isYou: false,
+                      value: toVal(splitValues[`person:${p.id}`]),
+                    })),
+                  ],
+                });
+                return (
+                  <Text style={[styles.itemSub, { color: theme.income }]}>
+                    Your expense: {formatPaise(preview.yourExpensePaise, currency)} • You will receive:{' '}
+                    {formatPaise(preview.totalReceivablePaise, currency)}
+                  </Text>
+                );
+              } catch (err: any) {
+                return (
+                  <Text style={[styles.itemSub, { color: theme.expense }]}>
+                    {err?.message || 'Check split values.'}
+                  </Text>
+                );
+              }
             })()}
+
+            {splitError ? (
+              <Text style={[styles.itemSub, { color: theme.expense }]}>{splitError}</Text>
+            ) : null}
 
             <View style={styles.modalActions}>
               <Pressable
@@ -738,18 +847,31 @@ export function KhataScreen({
                   const totalRupees = parseFloat(splitAmt) || 0;
                   const selectedPeople = people.filter((p) => splitSelectedIds.includes(p.id));
                   if (totalRupees <= 0 || selectedPeople.length === 0 || !onRecordSplit) return;
-                  await onRecordSplit({
-                    workspaceId,
-                    groupId: splitGroupId,
-                    title: splitTitle.trim() || 'Shared Expense',
-                    totalRupees,
-                    method: 'equal',
-                    includeYou: splitIncludeYou,
-                    participants: selectedPeople.map((p) => ({ personId: p.id, name: p.name })),
-                    categoryId: categories[0]?.id ?? 1,
-                    paymentMode: splitMode,
-                  });
-                  setSplitModal(false);
+                  const toVal = (raw: string | undefined) => {
+                    const n = parseFloat(raw ?? '') || 0;
+                    return splitMethod === 'exact' ? toPaise(n) : n;
+                  };
+                  try {
+                    await onRecordSplit({
+                      workspaceId,
+                      groupId: splitGroupId,
+                      title: splitTitle.trim() || 'Shared Expense',
+                      totalRupees,
+                      method: splitMethod,
+                      includeYou: splitIncludeYou,
+                      yourValue: splitMethod === 'equal' ? undefined : toVal(splitValues.you),
+                      participants: selectedPeople.map((p) => ({
+                        personId: p.id,
+                        name: p.name,
+                        value: splitMethod === 'equal' ? undefined : toVal(splitValues[`person:${p.id}`]),
+                      })),
+                      categoryId: categories[0]?.id ?? 1,
+                      paymentMode: splitMode,
+                    });
+                    setSplitModal(false);
+                  } catch (err: any) {
+                    setSplitError(err?.message || 'Invalid split values.');
+                  }
                 }}
                 style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
               >

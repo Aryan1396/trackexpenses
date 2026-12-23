@@ -4,7 +4,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildJournalPostings, computeKhataNetDeltaPaise } from '../src/domain/accounting.ts';
 import { allocateWeightedPaise, toPaise } from '../src/domain/money.ts';
 import { calculateSplitBreakdown } from '../src/domain/splitting.ts';
-import { calculateSafeToSpend } from '../src/domain/salaryPlan.ts';
+import {
+  calculateSafeToSpend,
+  clampPaydayDay,
+  getSalaryCycleRange,
+  validateSalaryPercentages,
+} from '../src/domain/salaryPlan.ts';
 import { calculateDailyCashSummary } from '../src/domain/cashbook.ts';
 import { parseAndReconcilePartiesCsv } from '../src/domain/importReconcile.ts';
 import { hasBusinessPermission } from '../src/domain/staffRoles.ts';
@@ -226,4 +231,48 @@ test('Phase 16 E2E: Group split (percentage + unequal), salary plan, cashbook cl
 
   const enc = encryptBackupPayload(JSON.stringify({ ok: true }), 'tracker-drive-v1:a@b.com');
   assert.equal(JSON.parse(decryptBackupPayload(enc, 'tracker-drive-v1:a@b.com')).ok, true);
+});
+
+test('Regression: Bug #10, #12, #13, #14 - percentage split 30+30 rejected, custom 130% rejected, payday 31 preserved, salary cycle Dec 20 excludes Dec 5', () => {
+  // #10: 30% + 30% must be rejected (not silently normalized to 50% + 50%)
+  assert.throws(() => {
+    calculateSplitBreakdown({
+      totalPaise: 100_000,
+      method: 'percentage',
+      participants: [
+        { participantId: 'you', name: 'You', isYou: true, value: 30 },
+        { participantId: 'person:1', name: 'Rahul', isYou: false, value: 30 },
+      ],
+    });
+  }, /100%/);
+
+  // #12: 70% + 40% + 20% = 130% must be rejected
+  assert.throws(() => validateSalaryPercentages(70, 40, 20), /100%/);
+
+  // #13: Payday 31 preserved (not clamped to 28)
+  assert.equal(clampPaydayDay(31), 31);
+
+  // #14: Salary credited Dec 20; Dec 5 ₹500 is previous cycle, Dec 21 ₹300 is current cycle
+  const cycle = getSalaryCycleRange(20, new Date(2026, 11, 23));
+  assert.equal(cycle.cycleStart, '2026-12-20');
+  const txns = [
+    { date: '2026-12-05', paise: 50_000 },
+    { date: '2026-12-21', paise: 30_000 },
+  ];
+  const spentInCycle = txns
+    .filter((t) => t.date >= cycle.cycleStart && t.date <= cycle.cycleEnd)
+    .reduce((s, t) => s + t.paise, 0);
+  assert.equal(spentInCycle, 30_000); // Only ₹300 counted, not ₹500!
+
+  const safe = calculateSafeToSpend({
+    takeHomePaise: 4_000_000, // ₹40,000
+    paydayDay: 20,
+    needsPct: 60,
+    wantsPct: 20,
+    savingsPct: 20, // ₹8,000 savings -> ₹32,000 spendable
+    unpaidBillsPaise: 0,
+    spentThisCyclePaise: spentInCycle,
+    now: new Date(2026, 11, 23),
+  });
+  assert.equal(safe.safeToSpendPaise, 3_170_000); // ₹31,700 (not ₹31,200)
 });
