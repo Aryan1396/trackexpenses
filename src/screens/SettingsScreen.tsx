@@ -90,12 +90,12 @@ export function SettingsScreen({
   const handleClear = () => {
     setDialog({
       visible: true,
-      title: 'Clear All Transactions?',
-      message: 'This deletes all locally stored transactions on this device.',
+      title: 'Clear Workspace Transactions?',
+      message: 'This deletes all transactions and split expenses in your current workspace only. Other workspaces are not affected.',
       icon: 'trash-outline',
       tone: 'danger',
       cancelLabel: 'Cancel',
-      confirmLabel: 'Clear All',
+      confirmLabel: 'Clear Workspace',
       onConfirm: () => {
         onClearTransactions();
       },

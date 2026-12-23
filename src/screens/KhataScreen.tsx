@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Category, KhataDirection, KhataEntry, KhataPerson, PaymentMode, SplitGroup } from '../types';
+import { Account, Category, KhataDirection, KhataEntry, KhataPerson, PaymentMode, SplitGroup } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatPaise, toPaise } from '../domain/money';
@@ -24,6 +24,7 @@ interface KhataScreenProps {
   people: KhataPerson[];
   groups?: SplitGroup[];
   categories?: Category[];
+  accounts?: Account[];
   onLoadEntries: (personId: number) => Promise<KhataEntry[]>;
   onAddPerson: (input: { workspaceId: number; name: string; phone?: string }) => Promise<KhataPerson>;
   onAddEntry: (input: {
@@ -46,6 +47,7 @@ interface KhataScreenProps {
     participants: Array<{ personId: number; name: string; value?: number }>;
     categoryId: number;
     paymentMode: PaymentMode;
+    accountId?: number | null;
   }) => Promise<void>;
   onBack: () => void;
 }
@@ -57,6 +59,7 @@ export function KhataScreen({
   people,
   groups = [],
   categories = [],
+  accounts = [],
   onLoadEntries,
   onAddPerson,
   onAddEntry,
@@ -78,6 +81,9 @@ export function KhataScreen({
   const [splitError, setSplitError] = useState('');
   const [splitIncludeYou, setSplitIncludeYou] = useState(true);
   const [splitMode, setSplitMode] = useState<PaymentMode>('UPI');
+  const [splitAccountId, setSplitAccountId] = useState<number | null>(
+    (accounts.find((a) => a.kind === 'bank') ?? accounts[0])?.id ?? null
+  );
   const [splitCategoryId, setSplitCategoryId] = useState<number>(categories[0]?.id ?? 1);
   const [splitGroupId, setSplitGroupId] = useState<number | null>(groups[0]?.id ?? null);
   const [groupModal, setGroupModal] = useState(false);
@@ -711,28 +717,60 @@ export function KhataScreen({
               </ScrollView>
             )}
 
-            <View style={{ flexDirection: 'row', gap: 6 }}>
-              {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
-                const active = splitMode === m;
-                return (
-                  <Pressable
-                    key={`sm-${m}`}
-                    onPress={() => setSplitMode(m)}
-                    style={[
-                      styles.modeChip,
-                      {
-                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                        borderColor: active ? theme.mainComp : theme.border,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
-                      {m}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            {accounts.length > 0 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {accounts.map((acc) => {
+                  const active = splitAccountId === acc.id;
+                  return (
+                    <Pressable
+                      key={`sa-${acc.id}`}
+                      onPress={() => {
+                        setSplitAccountId(acc.id);
+                        setSplitMode(
+                          acc.kind === 'cash' ? 'Cash' : acc.kind === 'credit_card' ? 'Card' : 'UPI'
+                        );
+                      }}
+                      style={[
+                        styles.modeChip,
+                        {
+                          flex: 0,
+                          paddingHorizontal: 10,
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {acc.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : (
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
+                  const active = splitMode === m;
+                  return (
+                    <Pressable
+                      key={`sm-${m}`}
+                      onPress={() => setSplitMode(m)}
+                      style={[
+                        styles.modeChip,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {m}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
 
             {categories.length > 0 && (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
@@ -947,7 +985,16 @@ export function KhataScreen({
                 onPress={async () => {
                   const totalRupees = parseFloat(splitAmt) || 0;
                   const selectedPeople = people.filter((p) => splitSelectedIds.includes(p.id));
-                  if (totalRupees <= 0 || selectedPeople.length === 0 || !onRecordSplit) return;
+                  if (totalRupees <= 0) {
+                    setSplitError('Please enter an amount greater than 0.');
+                    return;
+                  }
+                  if (selectedPeople.length === 0) {
+                    setSplitError('Select at least one person to split with.');
+                    return;
+                  }
+                  if (!onRecordSplit) return;
+                  setSplitError('');
                   const toVal = (raw: string | undefined) => {
                     const n = parseFloat(raw ?? '') || 0;
                     return splitMethod === 'exact' ? toPaise(n) : n;
@@ -968,6 +1015,7 @@ export function KhataScreen({
                       })),
                       categoryId: splitCategoryId,
                       paymentMode: splitMode,
+                      accountId: splitAccountId,
                     });
                     setSplitModal(false);
                   } catch (err: any) {

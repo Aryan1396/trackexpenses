@@ -871,6 +871,19 @@ export async function deleteTransaction(id: number): Promise<void> {
       );
       await db.runAsync('DELETE FROM ledger_entries WHERE transaction_id = ?', [-splitId]);
       await db.runAsync('DELETE FROM split_expenses WHERE id = ?', [splitId]);
+      const pendingSyncRows = await db.getAllAsync<{ id: number; payload_json: string }>(
+        "SELECT id, payload_json FROM sync_outbox WHERE entity_type = 'split_expense' AND status IN ('pending', 'failed')"
+      );
+      for (const row of pendingSyncRows) {
+        try {
+          const parsed = JSON.parse(row.payload_json || '{}');
+          if (parsed.splitId === splitId) {
+            await db.runAsync('DELETE FROM sync_outbox WHERE id = ?', [row.id]);
+          }
+        } catch {
+          // Ignore malformed payload
+        }
+      }
     }
 
     await db.runAsync(
@@ -887,21 +900,58 @@ export async function deleteTransaction(id: number): Promise<void> {
   });
 }
 
-export async function clearAllTransactions(workspaceId?: number): Promise<void> {
+export async function clearAllTransactions(workspaceId: number): Promise<void> {
+  if (typeof workspaceId !== 'number' || !Number.isFinite(workspaceId)) {
+    throw new Error('workspaceId is required for clearAllTransactions.');
+  }
   const db = await getDb();
   await db.withTransactionAsync(async () => {
-    if (typeof workspaceId === 'number') {
+    const splitRows = await db.getAllAsync<{ id: number }>(
+      'SELECT id FROM split_expenses WHERE workspace_id = ?',
+      [workspaceId]
+    );
+    const splitIds = splitRows.map((s) => s.id);
+    if (splitIds.length > 0) {
+      const pendingSyncRows = await db.getAllAsync<{ id: number; payload_json: string }>(
+        "SELECT id, payload_json FROM sync_outbox WHERE entity_type = 'split_expense' AND status IN ('pending', 'failed')"
+      );
+      for (const row of pendingSyncRows) {
+        try {
+          const parsed = JSON.parse(row.payload_json || '{}');
+          if (typeof parsed.splitId === 'number' && splitIds.includes(parsed.splitId)) {
+            await db.runAsync('DELETE FROM sync_outbox WHERE id = ?', [row.id]);
+          }
+        } catch {
+          // Ignore malformed payload
+        }
+      }
       await db.runAsync(
-        'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE workspace_id = ?)',
+        'DELETE FROM khata_entries WHERE workspace_id = ? AND split_expense_id IS NOT NULL',
         [workspaceId]
       );
-      await db.runAsync('DELETE FROM ledger_entries WHERE workspace_id = ?', [workspaceId]);
-      await db.runAsync('DELETE FROM transactions WHERE workspace_id = ?', [workspaceId]);
-    } else {
-      await db.runAsync('DELETE FROM ledger_postings');
-      await db.runAsync('DELETE FROM ledger_entries');
-      await db.runAsync('DELETE FROM transactions');
+      await db.runAsync('DELETE FROM split_expenses WHERE workspace_id = ?', [workspaceId]);
+      const people = await db.getAllAsync<{ id: number }>(
+        'SELECT id FROM khata_people WHERE workspace_id = ?',
+        [workspaceId]
+      );
+      for (const p of people) {
+        const agg = await db.getFirstAsync<{ net: number | null }>(
+          "SELECT SUM(CASE WHEN direction = 'you_gave' THEN amount_paise ELSE -amount_paise END) as net FROM khata_entries WHERE person_id = ?",
+          [p.id]
+        );
+        await db.runAsync('UPDATE khata_people SET net_balance_paise = ? WHERE id = ?', [
+          agg?.net ?? 0,
+          p.id,
+        ]);
+      }
     }
+
+    await db.runAsync(
+      'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE workspace_id = ?)',
+      [workspaceId]
+    );
+    await db.runAsync('DELETE FROM ledger_entries WHERE workspace_id = ?', [workspaceId]);
+    await db.runAsync('DELETE FROM transactions WHERE workspace_id = ?', [workspaceId]);
     await recalculateAllAccountBalances(db);
   });
 }
@@ -926,8 +976,8 @@ export async function getSettings(): Promise<AppSettings> {
   if (!row) {
     return {
       themeMode: 'light',
-      userName: 'Aryan',
-      monthlyBudget: 30000,
+      userName: '',
+      monthlyBudget: 0,
       currency: '₹',
       gestureEnabled: false,
       gestureType: 'shake',
@@ -1531,8 +1581,8 @@ export async function restoreBackupSnapshot(
     }
     for (const so of payload.syncOutbox ?? []) {
       await db.runAsync(
-        'INSERT INTO sync_outbox (id, operation_id, entity_type, payload_json, status, retry_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        [so.id, so.operation_id, so.entity_type, so.payload_json ?? '{}', so.status ?? 'pending', so.retry_count ?? 0, so.created_at, so.updated_at]
+        'INSERT INTO sync_outbox (id, operation_id, entity_type, payload_json, status, retry_count, last_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [so.id, so.operation_id, so.entity_type, so.payload_json ?? '{}', so.status ?? 'pending', so.retry_count ?? 0, so.last_error ?? '', so.created_at]
       );
     }
 
@@ -2216,6 +2266,7 @@ export async function recordSplitExpense(input: {
   participants: Array<{ personId: number; name: string; value?: number }>;
   categoryId: number;
   paymentMode: PaymentMode;
+  accountId?: number | null;
   date?: string;
 }): Promise<void> {
   const totalPaise = toPaise(input.totalRupees);
@@ -2243,7 +2294,12 @@ export async function recordSplitExpense(input: {
   const title = input.title.trim() || 'Shared Expense';
 
   await db.withTransactionAsync(async () => {
-    const accountId = await resolveDefaultAccountId(db, input.workspaceId, input.paymentMode);
+    const accountId = await resolveDefaultAccountId(
+      db,
+      input.workspaceId,
+      input.paymentMode,
+      input.accountId
+    );
 
     const splitRes = await db.runAsync(
       'INSERT INTO split_expenses (workspace_id, group_id, title, total_paise, your_share_paise, method, payment_mode, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -2338,6 +2394,7 @@ export async function recordSplitExpense(input: {
       [
         opId,
         JSON.stringify({
+          splitId,
           title,
           totalPaise: breakdown.totalPaise,
           yourExpensePaise: breakdown.yourExpensePaise,

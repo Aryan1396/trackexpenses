@@ -100,8 +100,8 @@ export function GestureGateScreen({
   onComplete,
 }: GestureGateScreenProps) {
   const insets = useSafeAreaInsets();
-  const [userName, setUserName] = useState(initialName || 'Aryan');
-  const [budgetText, setBudgetText] = useState(String(initialBudget || 30000));
+  const [userName, setUserName] = useState(initialName || '');
+  const [budgetText, setBudgetText] = useState(initialBudget ? String(initialBudget) : '');
   const [doubleShakeOn, setDoubleShakeOn] = useState(true);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceUsageMode>('personal');
   const [driveUser, setDriveUser] = useState<GoogleDriveUser | null>(null);

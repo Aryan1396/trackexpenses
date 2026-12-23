@@ -53,6 +53,10 @@ export function BusinessToolsScreen({
 
   const [csvText, setCsvText] = useState('');
   const [importStatus, setImportStatus] = useState('');
+  const [rowPartyName, setRowPartyName] = useState('');
+  const [rowAmount, setRowAmount] = useState('');
+  const [rowType, setRowType] = useState<'customer' | 'supplier'>('customer');
+  const [rowDirection, setRowDirection] = useState<'Receivable' | 'Payable'>('Receivable');
 
   const preview = useMemo(() => {
     if (!csvText.trim()) return null;
@@ -150,8 +154,69 @@ export function BusinessToolsScreen({
           </Pressable>
         </View>
         <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-          Paste CSV rows (`Party,Type,Phone,Direction,Amount`) from Khatabook, OkCredit, or Tracker exports.
+          Add party rows below or paste CSV (`Party,Type,Phone,Direction,Amount`) from Khatabook, OkCredit, or Tracker exports.
         </Text>
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <TextInput
+            value={rowPartyName}
+            onChangeText={setRowPartyName}
+            placeholder="Party name"
+            placeholderTextColor={theme.textSecondary}
+            style={[
+              styles.input,
+              { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+            ]}
+          />
+          <TextInput
+            value={rowAmount}
+            onChangeText={(t) => setRowAmount(t.replace(/[^0-9.]/g, ''))}
+            keyboardType="numeric"
+            placeholder="Amount"
+            placeholderTextColor={theme.textSecondary}
+            style={[
+              styles.input,
+              { width: 96, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+            ]}
+          />
+        </View>
+        <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+          <Pressable
+            onPress={() => setRowType((t) => (t === 'customer' ? 'supplier' : 'customer'))}
+            style={[styles.roleChip, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+          >
+            <Text style={[styles.roleText, { color: theme.textPrimary }]}>
+              {rowType === 'customer' ? 'Customer' : 'Supplier'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setRowDirection((d) => (d === 'Receivable' ? 'Payable' : 'Receivable'))}
+            style={[styles.roleChip, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+          >
+            <Text style={[styles.roleText, { color: theme.textPrimary }]}>
+              {rowDirection}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              const name = rowPartyName.trim();
+              const amt = parseFloat(rowAmount) || 0;
+              if (!name || amt <= 0) return;
+              const header = 'Party,Type,Phone,Direction,Amount';
+              const line = `${name},${rowType},,${rowDirection},${amt}`;
+              setCsvText((prev) => {
+                const trimmed = prev.trim();
+                if (!trimmed) return `${header}\n${line}`;
+                return `${trimmed}\n${line}`;
+              });
+              setRowPartyName('');
+              setRowAmount('');
+              setImportStatus('');
+            }}
+            style={[styles.roleChip, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+          >
+            <Text style={[styles.roleText, { color: theme.mainCompText }]}>+ Add Row</Text>
+          </Pressable>
+        </View>
         <TextInput
           value={csvText}
           onChangeText={(t) => {

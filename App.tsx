@@ -152,8 +152,8 @@ function TackerAppContent() {
 
   const [settings, setSettings] = useState<AppSettings>({
     themeMode: 'light',
-    userName: 'Aryan',
-    monthlyBudget: 30000,
+    userName: '',
+    monthlyBudget: 0,
     currency: '₹',
     gestureEnabled: false,
     gestureType: 'all',
@@ -445,10 +445,14 @@ function TackerAppContent() {
   };
 
   const confirmDeleteTransaction = (id: number) => {
+    const targetTxn = transactions.find((t) => t.id === id);
+    const isSplit = Boolean(targetTxn?.splitExpenseId);
     setDialog({
       visible: true,
-      title: 'Delete Transaction?',
-      message: 'Remove this entry from your offline history?',
+      title: isSplit ? 'Delete Split Expense?' : 'Delete Transaction?',
+      message: isSplit
+        ? 'Deleting this split expense will remove the split record and reverse friend balances. If a friend already made a partial repayment, their Khata balance will flip to show you owe them the repaid amount.'
+        : 'Remove this entry from your offline history?',
       icon: 'trash-outline',
       tone: 'danger',
       cancelLabel: 'Cancel',
@@ -620,6 +624,7 @@ function TackerAppContent() {
                   people={khataPeople}
                   groups={splitGroups}
                   categories={categories}
+                  accounts={accounts}
                   onLoadEntries={getKhataEntries}
                   onAddPerson={async (input) => {
                     const p = await addKhataPerson(input);
@@ -809,6 +814,7 @@ function TackerAppContent() {
                     note: item.note,
                     merchantHint: item.merchantHint,
                     date: item.date,
+                    createdAt: item.createdAt,
                   });
                   await refreshData();
                 }}
