@@ -45,6 +45,7 @@ import {
   deleteTransaction,
   dismissPendingTransaction,
   getAccounts,
+  getAllAccounts,
   getAllBusinessPartyEntriesForWorkspace,
   getAuditLog,
   getBusinessParties,
@@ -163,6 +164,7 @@ function TackerAppContent() {
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [allAccounts, setAllAccounts] = useState<Account[]>([]);
   const [switcherVisible, setSwitcherVisible] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
@@ -295,7 +297,7 @@ function TackerAppContent() {
     }
     const cfgPre = await getSettings();
     const activeWsId = cfgPre.activeWorkspaceId ?? 1;
-    const [cats, txns, pendings, cfg, wsList, accList, planCfg, goalsList, billsList, peopleList, groupsList, bizPartiesList, bizEntriesList, closingsList, staffList, logsList] =
+    const [cats, txns, pendings, cfg, wsList, accList, allAccList, planCfg, goalsList, billsList, peopleList, groupsList, bizPartiesList, bizEntriesList, closingsList, staffList, logsList] =
       await Promise.all([
         getCategories(),
         getTransactions(activeWsId),
@@ -303,6 +305,7 @@ function TackerAppContent() {
         getSettings(),
         getWorkspaces(),
         getAccounts(activeWsId),
+        getAllAccounts(),
         getSalaryPlan(activeWsId),
         getSavingsGoals(activeWsId),
         getRecurringBills(activeWsId),
@@ -320,6 +323,7 @@ function TackerAppContent() {
     setSettings(cfg);
     setWorkspaces(wsList);
     setAccounts(accList);
+    setAllAccounts(allAccList);
     setSalaryPlan(planCfg);
     setSavingsGoals(goalsList);
     setRecurringBills(billsList);
@@ -794,6 +798,7 @@ function TackerAppContent() {
                 categories={categories}
                 workspaces={workspaces}
                 accounts={accounts}
+                allAccounts={allAccounts}
                 activeWorkspaceId={settings.activeWorkspaceId ?? 1}
                 pendingTransactions={pendingTransactions}
                 onApprovePending={async (pendingId, categoryId, remark, options) => {

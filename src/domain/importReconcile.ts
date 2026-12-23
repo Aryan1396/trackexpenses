@@ -45,10 +45,12 @@ function splitCsvLine(line: string): string[] {
 }
 
 export function parseStrictRupees(rawValue: string): number | null {
-  const cleaned = rawValue.replace(/[₹,\s]/g, '').trim();
+  const cleaned = rawValue.trim().replace(/^₹\s*/, '').trim();
   if (!cleaned) return null;
-  if (!/^-?\d+(\.\d{1,2})?$/.test(cleaned)) return null;
-  const num = Number(cleaned);
+  const plainPattern = /^-?\d+(\.\d{1,2})?$/;
+  const groupedPattern = /^-?(\d{1,3}(,\d{3})+|\d{1,2}(,\d{2})*,\d{3})(\.\d{1,2})?$/;
+  if (!plainPattern.test(cleaned) && !groupedPattern.test(cleaned)) return null;
+  const num = Number(cleaned.replace(/,/g, ''));
   return Number.isFinite(num) ? num : null;
 }
 

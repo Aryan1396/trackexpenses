@@ -1704,6 +1704,35 @@ export async function getAccounts(workspaceId = 1): Promise<Account[]> {
   }));
 }
 
+export async function getAllAccounts(): Promise<Account[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: number;
+    workspace_id: number;
+    name: string;
+    kind: Account['kind'];
+    masked_id: string;
+    opening_balance_paise: number;
+    current_balance_paise: number;
+    color: string;
+    is_archived: number;
+    created_at: string;
+  }>('SELECT * FROM accounts WHERE is_archived = 0 ORDER BY id ASC');
+
+  return rows.map((r) => ({
+    id: r.id,
+    workspaceId: r.workspace_id,
+    name: r.name,
+    kind: r.kind,
+    maskedId: r.masked_id,
+    openingBalancePaise: r.opening_balance_paise,
+    currentBalancePaise: r.current_balance_paise,
+    color: r.color,
+    isArchived: r.is_archived === 1,
+    createdAt: r.created_at,
+  }));
+}
+
 export async function createWorkspace(
   name: string,
   type: 'personal' | 'business'
@@ -2321,6 +2350,16 @@ export async function recordSplitExpense(input: {
   const title = input.title.trim() || 'Shared Expense';
 
   await db.withTransactionAsync(async () => {
+    if (typeof input.groupId === 'number') {
+      const ownedGroup = await db.getFirstAsync<{ id: number }>(
+        'SELECT id FROM split_groups WHERE id = ? AND workspace_id = ?',
+        [input.groupId, input.workspaceId]
+      );
+      if (!ownedGroup) {
+        throw new Error('Split group must belong to the active workspace.');
+      }
+    }
+
     const accountId = await resolveDefaultAccountId(
       db,
       input.workspaceId,

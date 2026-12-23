@@ -394,6 +394,10 @@ test('Regression QA#4: CSV rejects unquoted 1,200, unsupported direction Due, un
   // BUG-35 & BUG-36: negative and non-numeric strings rejected strictly
   assert.equal(parseStrictRupees('-500'), -500); // parser returns -500, which < 0 or UI rejects <= 0
   assert.equal(parseStrictRupees('1O0'), null);
+  // BUG-42 & BUG-43: malformed comma/space amounts rejected strictly
+  assert.equal(parseStrictRupees('1,2'), null);
+  assert.equal(parseStrictRupees('1 2'), null);
+  assert.equal(parseStrictRupees('1,200.50'), 1200.5);
 
   const csv = [
     'Party,Type,Phone,Direction,Amount',

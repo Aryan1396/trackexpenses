@@ -13,6 +13,7 @@ interface PendingScreenProps {
   categories: Category[];
   workspaces?: Workspace[];
   accounts?: Account[];
+  allAccounts?: Account[];
   activeWorkspaceId?: number;
   pendingTransactions: PendingTransaction[];
   onApprovePending: (
@@ -26,7 +27,7 @@ interface PendingScreenProps {
       toAccountId?: number | null;
       rememberRule?: boolean;
     }
-  ) => void;
+  ) => Promise<void> | void;
   onDismissPending: (pendingId: number) => void;
   onRestorePending?: (item: PendingTransaction) => void;
 }
@@ -37,6 +38,7 @@ export function PendingScreen({
   categories,
   workspaces = [],
   accounts = [],
+  allAccounts,
   activeWorkspaceId = 1,
   pendingTransactions,
   onApprovePending,
@@ -221,9 +223,20 @@ export function PendingScreen({
                       return (
                         <Pressable
                           key={w.id}
-                          onPress={() =>
-                            setWsSelection((prev) => ({ ...prev, [p.id]: w.id }))
-                          }
+                          onPress={() => {
+                            setWsSelection((prev) => ({ ...prev, [p.id]: w.id }));
+                            setFromAccMap((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            });
+                            setToAccMap((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            });
+                            setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
+                          }}
                           style={[
                             styles.miniChip,
                             {
@@ -246,75 +259,91 @@ export function PendingScreen({
                   </ScrollView>
                 )}
 
-                {(kinds[p.id] ?? 'expense') === 'self_transfer' && accounts.length >= 2 && (
-                  <View style={{ gap: 6 }}>
-                    <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
-                      From Account → To Account
-                    </Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
-                      {accounts.map((a) => {
-                        const fromId = fromAccMap[p.id] ?? accounts[0].id;
-                        const active = fromId === a.id;
-                        return (
-                          <Pressable
-                            key={`p-from-${p.id}-${a.id}`}
-                            onPress={() => setFromAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
-                            style={[
-                              styles.miniChip,
-                              {
-                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                                borderColor: active ? theme.mainComp : theme.border,
-                              },
-                            ]}
-                          >
-                            <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
-                              From: {a.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </ScrollView>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
-                      {accounts.map((a) => {
-                        const toId = toAccMap[p.id] ?? accounts[1].id;
-                        const active = toId === a.id;
-                        return (
-                          <Pressable
-                            key={`p-to-${p.id}-${a.id}`}
-                            onPress={() => setToAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
-                            style={[
-                              styles.miniChip,
-                              {
-                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                                borderColor: active ? theme.mainComp : theme.border,
-                              },
-                            ]}
-                          >
-                            <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
-                              To: {a.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </ScrollView>
-                  </View>
-                )}
-
-                <Pressable
-                  onPress={() =>
-                    setRememberMap((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
+                {(() => {
+                  const selWs = wsSelection[p.id] ?? activeWorkspaceId;
+                  const pool = allAccounts && allAccounts.length > 0 ? allAccounts : accounts;
+                  const wsAccounts = pool.filter((a) => a.workspaceId === selWs);
+                  const selectedKind = kinds[p.id] ?? 'expense';
+                  if (selectedKind !== 'self_transfer') {
+                    return (
+                      <Pressable
+                        onPress={() =>
+                          setRememberMap((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
+                        }
+                        style={styles.rememberRow}
+                      >
+                        <Ionicons
+                          name={rememberMap[p.id] ? 'checkbox' : 'square-outline'}
+                          size={16}
+                          color={rememberMap[p.id] ? theme.mainComp : theme.textSecondary}
+                        />
+                        <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                          Remember merchant category for future
+                        </Text>
+                      </Pressable>
+                    );
                   }
-                  style={styles.rememberRow}
-                >
-                  <Ionicons
-                    name={rememberMap[p.id] ? 'checkbox' : 'square-outline'}
-                    size={16}
-                    color={rememberMap[p.id] ? theme.mainComp : theme.textSecondary}
-                  />
-                  <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
-                    Remember merchant category for future
-                  </Text>
-                </Pressable>
+                  if (wsAccounts.length < 2) {
+                    return (
+                      <Text style={[styles.rememberText, { color: theme.expense }]}>
+                        Add at least 2 accounts in this workspace for a self-transfer.
+                      </Text>
+                    );
+                  }
+                  return (
+                    <View style={{ gap: 6 }}>
+                      <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                        From Account → To Account
+                      </Text>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                        {wsAccounts.map((a) => {
+                          const fromId = fromAccMap[p.id] ?? wsAccounts[0].id;
+                          const active = fromId === a.id;
+                          return (
+                            <Pressable
+                              key={`p-from-${p.id}-${a.id}`}
+                              onPress={() => setFromAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
+                              style={[
+                                styles.miniChip,
+                                {
+                                  backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                  borderColor: active ? theme.mainComp : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
+                                From: {a.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                        {wsAccounts.map((a) => {
+                          const toId = toAccMap[p.id] ?? wsAccounts[1].id;
+                          const active = toId === a.id;
+                          return (
+                            <Pressable
+                              key={`p-to-${p.id}-${a.id}`}
+                              onPress={() => setToAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
+                              style={[
+                                styles.miniChip,
+                                {
+                                  backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                  borderColor: active ? theme.mainComp : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
+                                To: {a.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+                  );
+                })()}
 
                 {errorMap[p.id] ? (
                   <Text style={[styles.rememberText, { color: theme.expense }]}>
@@ -324,16 +353,19 @@ export function PendingScreen({
 
                 {(kinds[p.id] ?? 'expense') === 'self_transfer' ? (
                   <Pressable
-                    onPress={() => {
-                      if (accounts.length < 2) {
+                    onPress={async () => {
+                      const selWs = wsSelection[p.id] ?? activeWorkspaceId;
+                      const pool = allAccounts && allAccounts.length > 0 ? allAccounts : accounts;
+                      const wsAccounts = pool.filter((a) => a.workspaceId === selWs);
+                      if (wsAccounts.length < 2) {
                         setErrorMap((prev) => ({
                           ...prev,
-                          [p.id]: 'Add at least 2 accounts to approve a self-transfer.',
+                          [p.id]: 'Add at least 2 accounts in this workspace to approve a self-transfer.',
                         }));
                         return;
                       }
-                      const fromAcc = fromAccMap[p.id] ?? accounts[0]?.id ?? null;
-                      const toAcc = toAccMap[p.id] ?? accounts[1]?.id ?? null;
+                      const fromAcc = fromAccMap[p.id] ?? wsAccounts[0]?.id ?? null;
+                      const toAcc = toAccMap[p.id] ?? wsAccounts[1]?.id ?? null;
                       if (!fromAcc || !toAcc || fromAcc === toAcc) {
                         setErrorMap((prev) => ({
                           ...prev,
@@ -342,18 +374,25 @@ export function PendingScreen({
                         return;
                       }
                       setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
-                      onApprovePending(
-                        p.id,
-                        categories[0]?.id ?? 1,
-                        currentRemark.trim() || p.note || 'Self transfer',
-                        {
-                          workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
-                          entryKind: 'self_transfer',
-                          accountId: fromAcc,
-                          toAccountId: toAcc,
-                          rememberRule: false,
-                        }
-                      );
+                      try {
+                        await onApprovePending(
+                          p.id,
+                          categories[0]?.id ?? 1,
+                          currentRemark.trim() || p.note || 'Self transfer',
+                          {
+                            workspaceId: selWs,
+                            entryKind: 'self_transfer',
+                            accountId: fromAcc,
+                            toAccountId: toAcc,
+                            rememberRule: false,
+                          }
+                        );
+                      } catch (err: any) {
+                        setErrorMap((prev) => ({
+                          ...prev,
+                          [p.id]: err?.message || 'Could not approve self-transfer.',
+                        }));
+                      }
                     }}
                     style={[
                       styles.catChip,
@@ -382,19 +421,26 @@ export function PendingScreen({
                       {categories.map((c) => (
                         <Pressable
                           key={c.id}
-                          onPress={() => {
+                          onPress={async () => {
                             const selectedKind = kinds[p.id] ?? 'expense';
                             setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
-                            onApprovePending(
-                              p.id,
-                              c.id,
-                              currentRemark.trim() || p.note || 'Auto-logged',
-                              {
-                                workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
-                                entryKind: selectedKind,
-                                rememberRule: Boolean(rememberMap[p.id]),
-                              }
-                            );
+                            try {
+                              await onApprovePending(
+                                p.id,
+                                c.id,
+                                currentRemark.trim() || p.note || 'Auto-logged',
+                                {
+                                  workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
+                                  entryKind: selectedKind,
+                                  rememberRule: Boolean(rememberMap[p.id]),
+                                }
+                              );
+                            } catch (err: any) {
+                              setErrorMap((prev) => ({
+                                ...prev,
+                                [p.id]: err?.message || 'Could not approve pending item.',
+                              }));
+                            }
                           }}
                           style={[
                             styles.catChip,

@@ -463,46 +463,6 @@ export function GestureGateScreen({
 
               <View style={styles.field}>
                 <Text style={[styles.label, { color: theme.textSecondary }]}>
-                  MONTHLY BUDGET (₹ INR)
-                </Text>
-                <TextInput
-                  value={budgetText}
-                  onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
-                  keyboardType="numeric"
-                  placeholder="30000"
-                  placeholderTextColor={theme.textSecondary}
-                  style={[
-                    styles.bigInput,
-                    {
-                      backgroundColor: theme.bgSubtle,
-                      borderColor: theme.border,
-                      color: theme.textPrimary,
-                    },
-                  ]}
-                />
-                <View style={styles.presetRow}>
-                  {[15000, 30000, 50000].map((preset) => (
-                    <Pressable
-                      key={preset}
-                      onPress={() => setBudgetText(String(preset))}
-                      style={[
-                        styles.presetBtn,
-                        {
-                          backgroundColor: theme.bgSubtle,
-                          borderColor: theme.border,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.presetText, { color: theme.textPrimary }]}>
-                        ₹{preset / 1000}k
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-
-              <View style={styles.field}>
-                <Text style={[styles.label, { color: theme.textSecondary }]}>
                   HOW WILL YOU USE TRACKER?
                 </Text>
                 <View style={styles.presetRow}>
@@ -539,6 +499,48 @@ export function GestureGateScreen({
                   })}
                 </View>
               </View>
+
+              {workspaceMode !== 'business' && (
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: theme.textSecondary }]}>
+                    MONTHLY BUDGET (₹ INR)
+                  </Text>
+                  <TextInput
+                    value={budgetText}
+                    onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
+                    keyboardType="numeric"
+                    placeholder="30000"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.bigInput,
+                      {
+                        backgroundColor: theme.bgSubtle,
+                        borderColor: theme.border,
+                        color: theme.textPrimary,
+                      },
+                    ]}
+                  />
+                  <View style={styles.presetRow}>
+                    {[15000, 30000, 50000].map((preset) => (
+                      <Pressable
+                        key={preset}
+                        onPress={() => setBudgetText(String(preset))}
+                        style={[
+                          styles.presetBtn,
+                          {
+                            backgroundColor: theme.bgSubtle,
+                            borderColor: theme.border,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.presetText, { color: theme.textPrimary }]}>
+                          ₹{preset / 1000}k
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              )}
 
               <Pressable
                 onPress={async () => {
@@ -644,10 +646,19 @@ export function GestureGateScreen({
             <View style={[styles.footer, { gap: 10 }]}>
               <Pressable
                 onPress={async () => {
+                  const rawBudget = budgetText.trim();
+                  const parsedBudget = rawBudget
+                    ? Math.round(parseFloat(rawBudget) * 100) / 100
+                    : 0;
                   if (onSaveProfile) {
                     await onSaveProfile({
-                      userName: userName.trim() || 'Aryan',
-                      monthlyBudget: parseInt(budgetText, 10) || 30000,
+                      userName: userName.trim(),
+                      monthlyBudget:
+                        workspaceMode === 'business'
+                          ? 0
+                          : Number.isFinite(parsedBudget) && parsedBudget > 0
+                          ? parsedBudget
+                          : 0,
                       gestureType: doubleShakeOn ? 'shake' : 'double_tap',
                       workspaceMode,
                     });
