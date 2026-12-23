@@ -206,28 +206,32 @@ export function BusinessDashboardScreen({
         </View>
 
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <Pressable
-            onPress={() => setEntryModal('give_credit')}
-            style={[
-              styles.dirBtn,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
-            ]}
-          >
-            <Text style={[styles.dirBtnText, { color: theme.expense }]}>
-              Give Credit
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setEntryModal('receive_payment')}
-            style={[
-              styles.dirBtn,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
-            ]}
-          >
-            <Text style={[styles.dirBtnText, { color: theme.income }]}>
-              Receive Payment
-            </Text>
-          </Pressable>
+          {selectedParty.partyType !== 'supplier' && (
+            <>
+              <Pressable
+                onPress={() => setEntryModal('give_credit')}
+                style={[
+                  styles.dirBtn,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.dirBtnText, { color: theme.expense }]}>
+                  Give Credit
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setEntryModal('receive_payment')}
+                style={[
+                  styles.dirBtn,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.dirBtnText, { color: theme.income }]}>
+                  Receive Payment
+                </Text>
+              </Pressable>
+            </>
+          )}
           {selectedParty.partyType !== 'customer' && (
             <>
               <Pressable

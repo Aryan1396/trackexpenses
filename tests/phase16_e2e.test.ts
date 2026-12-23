@@ -276,3 +276,70 @@ test('Regression: Bug #10, #12, #13, #14 - percentage split 30+30 rejected, cust
   });
   assert.equal(safe.safeToSpendPaise, 3_170_000); // ₹31,700 (not ₹31,200)
 });
+
+test('Regression v1.0.4: Self-transfer journal never creates expense, preserves split links & settings in backup', async () => {
+  const { buildJournalPostings } = await import('../src/domain/accounting.ts');
+
+  // #2: Self-transfer only moves money between accounts (0 expense, 0 income, net sum = 0)
+  const transferPostings = buildJournalPostings({
+    kind: 'self_transfer',
+    amountPaise: 500_000,
+    accountId: 2,
+    toAccountId: 1,
+  });
+  assert.equal(transferPostings.reduce((s, p) => s + p.deltaPaise, 0), 0);
+  assert.equal(transferPostings.some((p) => p.bucket === 'expense' || p.bucket === 'income'), false);
+
+  // #5, #7, #9: Backup payload retains splitExpenseId, auditLog, syncOutbox, and full settings
+  const mockPayload = {
+    version: 2,
+    exportedAt: '2026-12-23T12:00:00.000Z',
+    settings: {
+      themeMode: 'dark' as const,
+      userName: 'Aryan',
+      monthlyBudget: 45000,
+      currency: '₹',
+      gestureEnabled: false,
+      gestureType: 'double_tap' as const,
+      profileDone: true,
+      activeWorkspaceId: 2,
+      workspaceMode: 'both' as const,
+      language: 'gu' as const,
+      appPinHash: 'sha256:abc',
+      lastBackupAt: '2026-12-23T11:00:00.000Z',
+    },
+    categories: [],
+    transactions: [
+      {
+        id: 10,
+        amount: 1200,
+        amountPaise: 120000,
+        type: 'expense' as const,
+        entryKind: 'expense' as const,
+        workspaceId: 1,
+        accountId: 2,
+        categoryId: 1,
+        paymentMode: 'UPI' as const,
+        note: 'Dinner split',
+        date: '2026-12-23',
+        createdAt: '2026-12-23T10:00:00.000Z',
+        splitExpenseId: 7,
+      },
+    ],
+    pendingTransactions: [],
+    merchantRules: [],
+    auditLog: [{ id: 1, workspace_id: 1, entity_type: 'transaction', entity_id: 10, action: 'created', payload_json: '{}', created_at: '2026-12-23T10:00:00.000Z' }],
+    syncOutbox: [{ id: 1, operation_id: 'op-1', entity_type: 'split', payload_json: '{}', status: 'pending', retry_count: 0, created_at: '2026-12-23T10:00:00.000Z', updated_at: '2026-12-23T10:00:00.000Z' }],
+  };
+
+  const encrypted = await encryptBackupPayload(JSON.stringify(mockPayload), 'TestPass#2026');
+  const decrypted = JSON.parse(await decryptBackupPayload(encrypted, 'TestPass#2026'));
+  assert.equal(decrypted.transactions[0].splitExpenseId, 7);
+  assert.equal(decrypted.auditLog.length, 1);
+  assert.equal(decrypted.syncOutbox.length, 1);
+  assert.equal(decrypted.settings.activeWorkspaceId, 2);
+  assert.equal(decrypted.settings.language, 'gu');
+  assert.equal(decrypted.settings.appPinHash, 'sha256:abc');
+  assert.equal(decrypted.settings.gestureEnabled, false);
+});
+

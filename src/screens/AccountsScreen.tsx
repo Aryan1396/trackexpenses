@@ -56,6 +56,8 @@ export function AccountsScreen({
   onArchiveAccount,
   onBack,
 }: AccountsScreenProps) {
+  const [confirmArchiveAcc, setConfirmArchiveAcc] = useState<Account | null>(null);
+
   const [addVisible, setAddVisible] = useState(false);
   const [transferVisible, setTransferVisible] = useState(false);
 
@@ -213,7 +215,7 @@ export function AccountsScreen({
               </Text>
               {accounts.length > 1 && (
                 <Pressable
-                  onPress={() => onArchiveAccount(acc.id)}
+                  onPress={() => setConfirmArchiveAcc(acc)}
                   hitSlop={8}
                   style={{ marginLeft: 8 }}
                 >
@@ -224,6 +226,53 @@ export function AccountsScreen({
           );
         })}
       </View>
+
+      {/* Archive Confirmation Modal */}
+      <Modal
+        visible={confirmArchiveAcc !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmArchiveAcc(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.bgCard, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              Archive {confirmArchiveAcc?.name}?
+            </Text>
+            <Text style={[styles.accMeta, { color: theme.textSecondary }]}>
+              {confirmArchiveAcc && confirmArchiveAcc.currentBalancePaise !== 0
+                ? `Warning: This account still has a non-zero balance of ${formatPaise(
+                    confirmArchiveAcc.currentBalancePaise,
+                    currency
+                  )}. Archiving hides it from active lists.`
+                : 'Archiving hides this account from active lists while keeping past transaction history.'}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Pressable
+                onPress={() => setConfirmArchiveAcc(null)}
+                style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  if (!confirmArchiveAcc) return;
+                  await onArchiveAccount(confirmArchiveAcc.id);
+                  setConfirmArchiveAcc(null);
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.expense, borderColor: theme.expense }]}
+              >
+                <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>Archive</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Add Account Modal */}
       <Modal

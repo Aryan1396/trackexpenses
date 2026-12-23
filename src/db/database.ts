@@ -631,6 +631,7 @@ export async function getTransactions(workspaceId?: number): Promise<Transaction
     note: string;
     date: string;
     created_at: string;
+    split_expense_id?: number | null;
   }>(
     typeof workspaceId === 'number'
       ? 'SELECT * FROM transactions WHERE workspace_id = ? ORDER BY date DESC, id DESC'
@@ -653,6 +654,7 @@ export async function getTransactions(workspaceId?: number): Promise<Transaction
       note: r.note,
       date: r.date,
       createdAt: r.created_at,
+      splitExpenseId: r.split_expense_id ?? null,
     };
   });
 }
@@ -828,14 +830,39 @@ export async function deleteTransaction(id: number): Promise<void> {
         id: number;
         person_id: number;
         amount_paise: number;
-      }>('SELECT id, person_id, amount_paise FROM khata_entries WHERE split_expense_id = ?', [
+        created_at: string;
+      }>('SELECT id, person_id, amount_paise, created_at FROM khata_entries WHERE split_expense_id = ?', [
         splitId,
       ]);
       for (const k of linkedKhata) {
+        const person = await db.getFirstAsync<{ net_balance_paise: number }>(
+          'SELECT net_balance_paise FROM khata_people WHERE id = ?',
+          [k.person_id]
+        );
+        const currentNet = person?.net_balance_paise ?? 0;
+        const alreadyRepaidPaise = Math.max(0, k.amount_paise - currentNet);
         await db.runAsync(
           'UPDATE khata_people SET net_balance_paise = net_balance_paise - ? WHERE id = ?',
           [k.amount_paise, k.person_id]
         );
+        if (alreadyRepaidPaise > 0) {
+          await db.runAsync(
+            'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            [
+              existing.workspace_id ?? 1,
+              'split_reconciliation',
+              splitId,
+              'reconciled_partial_repayment',
+              JSON.stringify({
+                personId: k.person_id,
+                reversedSharePaise: k.amount_paise,
+                alreadyRepaidPaise,
+                resultingNetBalancePaise: currentNet - k.amount_paise,
+              }),
+              new Date().toISOString(),
+            ]
+          );
+        }
       }
       await db.runAsync('DELETE FROM khata_entries WHERE split_expense_id = ?', [splitId]);
       await db.runAsync(
@@ -860,12 +887,21 @@ export async function deleteTransaction(id: number): Promise<void> {
   });
 }
 
-export async function clearAllTransactions(): Promise<void> {
+export async function clearAllTransactions(workspaceId?: number): Promise<void> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
-    await db.runAsync('DELETE FROM ledger_postings');
-    await db.runAsync('DELETE FROM ledger_entries');
-    await db.runAsync('DELETE FROM transactions');
+    if (typeof workspaceId === 'number') {
+      await db.runAsync(
+        'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE workspace_id = ?)',
+        [workspaceId]
+      );
+      await db.runAsync('DELETE FROM ledger_entries WHERE workspace_id = ?', [workspaceId]);
+      await db.runAsync('DELETE FROM transactions WHERE workspace_id = ?', [workspaceId]);
+    } else {
+      await db.runAsync('DELETE FROM ledger_postings');
+      await db.runAsync('DELETE FROM ledger_entries');
+      await db.runAsync('DELETE FROM transactions');
+    }
     await recalculateAllAccountBalances(db);
   });
 }
@@ -1063,9 +1099,63 @@ export async function approvePendingTransaction(
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = options?.workspaceId ?? defaults.workspaceId;
     const entryKind: EntryKind = options?.entryKind ?? 'expense';
-    if (entryKind === 'self_transfer' && options?.accountId && options?.toAccountId && options.accountId === options.toAccountId) {
-      throw new Error('Source and destination accounts must be different for self-transfer.');
+    if (entryKind === 'self_transfer') {
+      if (!options?.accountId || !options?.toAccountId) {
+        throw new Error('Select both source and destination accounts for a self-transfer.');
+      }
+      if (options.accountId === options.toAccountId) {
+        throw new Error('Source and destination accounts must be different for self-transfer.');
+      }
+      const fromAcc = await db.getFirstAsync<{ id: number }>(
+        'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+        [options.accountId, workspaceId]
+      );
+      const toAcc = await db.getFirstAsync<{ id: number }>(
+        'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+        [options.toAccountId, workspaceId]
+      );
+      if (!fromAcc || !toAcc) {
+        throw new Error('Both transfer accounts must exist in the selected workspace.');
+      }
+
+      const postings = buildJournalPostings({
+        kind: 'self_transfer',
+        amountPaise,
+        accountId: options.accountId,
+        toAccountId: options.toAccountId,
+      });
+      const entryRes = await db.runAsync(
+        "INSERT INTO ledger_entries (workspace_id, entry_kind, total_paise, note, date, created_at) VALUES (?, 'self_transfer', ?, ?, ?, ?)",
+        [workspaceId, amountPaise, finalNote, row.date, createdAt]
+      );
+      for (const line of postings) {
+        await db.runAsync(
+          'INSERT INTO ledger_postings (entry_id, account_id, ledger_bucket, delta_paise, created_at) VALUES (?, ?, ?, ?, ?)',
+          [entryRes.lastInsertRowId, line.accountId, line.bucket, line.deltaPaise, createdAt]
+        );
+      }
+      await recalculateAllAccountBalances(db);
+      await db.runAsync('DELETE FROM pending_transactions WHERE id = ?', [pendingId]);
+      await db.runAsync(
+        'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [
+          workspaceId,
+          'transfer',
+          entryRes.lastInsertRowId,
+          'approved_from_pending',
+          JSON.stringify({
+            pendingId,
+            fromAccountId: options.accountId,
+            toAccountId: options.toAccountId,
+            amountPaise,
+          }),
+          new Date().toISOString(),
+        ]
+      );
+      approved = true;
+      return;
     }
+
     const uiType: EntryType = entryKind === 'income' || entryKind === 'refund' ? 'income' : 'expense';
     const accountId = await resolveDefaultAccountId(db, workspaceId, row.payment_mode, options?.accountId);
 
@@ -1135,6 +1225,8 @@ export interface TrackerBackupPayload {
   businessPartyEntries?: Array<Record<string, any>>;
   dailyClosings?: Array<Record<string, any>>;
   businessStaff?: Array<Record<string, any>>;
+  auditLog?: Array<Record<string, any>>;
+  syncOutbox?: Array<Record<string, any>>;
 }
 
 export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
@@ -1160,6 +1252,8 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     businessPartyEntries,
     dailyClosings,
     businessStaff,
+    auditLog,
+    syncOutbox,
   ] = await Promise.all([
     getSettings(),
     getCategories(),
@@ -1181,6 +1275,8 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     db.getAllAsync<any>('SELECT * FROM business_party_entries ORDER BY id ASC'),
     db.getAllAsync<any>('SELECT * FROM daily_closings ORDER BY id ASC'),
     db.getAllAsync<any>('SELECT * FROM business_staff ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM audit_log ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM sync_outbox ORDER BY id ASC'),
   ]);
 
   return {
@@ -1217,6 +1313,8 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     businessPartyEntries,
     dailyClosings,
     businessStaff,
+    auditLog,
+    syncOutbox,
   };
 }
 
@@ -1246,6 +1344,8 @@ export async function restoreBackupSnapshot(
     await db.runAsync('DELETE FROM business_parties');
     await db.runAsync('DELETE FROM daily_closings');
     await db.runAsync('DELETE FROM business_staff');
+    await db.runAsync('DELETE FROM audit_log');
+    await db.runAsync('DELETE FROM sync_outbox');
 
     if (Array.isArray(payload.workspaces) && payload.workspaces.length > 0) {
       await db.runAsync('DELETE FROM accounts');
@@ -1423,6 +1523,18 @@ export async function restoreBackupSnapshot(
         [bs.id, bs.workspace_id, bs.name, bs.phone ?? '', bs.role, bs.created_at]
       );
     }
+    for (const al of payload.auditLog ?? []) {
+      await db.runAsync(
+        'INSERT INTO audit_log (id, workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [al.id, al.workspace_id, al.entity_type, al.entity_id, al.action, al.payload_json ?? '{}', al.created_at]
+      );
+    }
+    for (const so of payload.syncOutbox ?? []) {
+      await db.runAsync(
+        'INSERT INTO sync_outbox (id, operation_id, entity_type, payload_json, status, retry_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [so.id, so.operation_id, so.entity_type, so.payload_json ?? '{}', so.status ?? 'pending', so.retry_count ?? 0, so.created_at, so.updated_at]
+      );
+    }
 
     await recalculateAllAccountBalances(db);
 
@@ -1457,15 +1569,20 @@ export async function restoreBackupSnapshot(
     if (payload.settings) {
       const s = payload.settings;
       await db.runAsync(
-        'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done) VALUES (1, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           s.themeMode || 'light',
           s.userName || 'Aryan',
           s.monthlyBudget || 30000,
           s.currency || '₹',
-          1,
+          s.gestureEnabled === false ? 0 : 1,
           s.gestureType || 'shake',
-          1,
+          s.profileDone === false ? 0 : 1,
+          s.activeWorkspaceId ?? defaults.workspaceId,
+          s.workspaceMode || 'personal',
+          s.language || 'en',
+          s.appPinHash || '',
+          s.lastBackupAt || '',
         ]
       );
     }
@@ -1612,6 +1729,20 @@ export async function transferBetweenAccounts(input: {
   const dateStr = input.date || formatDate(new Date());
 
   await db.withTransactionAsync(async () => {
+    const fromAcc = await db.getFirstAsync<{ id: number }>(
+      'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+      [input.fromAccountId, input.workspaceId]
+    );
+    const toAcc = await db.getFirstAsync<{ id: number }>(
+      'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+      [input.toAccountId, input.workspaceId]
+    );
+    if (!fromAcc || !toAcc) {
+      throw new Error(
+        'Both transfer accounts must exist and belong to the active workspace. Use Owner Transfer for cross-workspace moves.'
+      );
+    }
+
     const postings = buildJournalPostings({
       kind: 'self_transfer',
       amountPaise,
@@ -1821,7 +1952,7 @@ export async function addRecurringBill(input: {
       input.workspaceId,
       input.title.trim() || 'Bill',
       toPaise(input.amountRupees),
-      Math.max(1, Math.min(28, Math.round(input.dueDay || 1))),
+      Math.max(1, Math.min(31, Math.round(input.dueDay || 1))),
       '',
       new Date().toISOString(),
     ]

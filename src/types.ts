@@ -170,6 +170,7 @@ export interface Transaction {
   note: string;
   date: string; // YYYY-MM-DD
   createdAt: string;
+  splitExpenseId?: number | null;
 }
 
 export interface PendingTransaction {

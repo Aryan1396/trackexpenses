@@ -484,7 +484,6 @@ function TackerAppContent() {
               monthlyBudget: data.monthlyBudget,
               gestureType: data.gestureType,
               workspaceMode: data.workspaceMode,
-              profileDone: true,
             });
           }}
           onRestoredFromDrive={async () => {
@@ -803,6 +802,16 @@ function TackerAppContent() {
                   await refreshData();
                   autoBackupIfSignedIn();
                 }}
+                onRestorePending={async (item) => {
+                  await addPendingTransaction({
+                    amount: item.amount,
+                    paymentMode: item.paymentMode,
+                    note: item.note,
+                    merchantHint: item.merchantHint,
+                    date: item.date,
+                  });
+                  await refreshData();
+                }}
               />
             </View>
           )}
@@ -841,7 +850,7 @@ function TackerAppContent() {
                   onOpenAutomation={() => setAutomationOpen(true)}
                   onRefreshData={refreshData}
                   onClearTransactions={async () => {
-                    await clearAllTransactions();
+                    await clearAllTransactions(settings.activeWorkspaceId ?? 1);
                     await clearAutoTrackCache();
                     await refreshData();
                     autoBackupIfSignedIn();

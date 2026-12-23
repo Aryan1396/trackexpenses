@@ -132,9 +132,23 @@ export function BusinessToolsScreen({
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
-          Import &amp; Reconcile CSV
-        </Text>
+        <View style={styles.rowBetween}>
+          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+            Import &amp; Reconcile CSV
+          </Text>
+          <Pressable
+            onPress={() => {
+              setImportStatus('');
+              setCsvText(
+                'Party,Type,Phone,Direction,Amount\nRahul Patel,customer,9876543210,Receivable,2500\nMehta Wholesalers,supplier,9898012345,Payable,1200'
+              );
+            }}
+          >
+            <Text style={[styles.backText, { color: theme.mainComp }]}>
+              Load Sample
+            </Text>
+          </Pressable>
+        </View>
         <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
           Paste CSV rows (`Party,Type,Phone,Direction,Amount`) from Khatabook, OkCredit, or Tracker exports.
         </Text>

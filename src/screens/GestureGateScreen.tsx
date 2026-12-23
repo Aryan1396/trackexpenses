@@ -541,10 +541,32 @@ export function GestureGateScreen({
 
               <Pressable
                 onPress={async () => {
+                  const trimmedName = userName.trim();
+                  const parsedBudget = parseInt(budgetText, 10);
+                  if (!trimmedName) {
+                    setDialog({
+                      visible: true,
+                      title: 'Name Required',
+                      message: 'Please enter your name before continuing.',
+                      tone: 'danger',
+                      confirmLabel: 'OK',
+                    });
+                    return;
+                  }
+                  if (!parsedBudget || parsedBudget <= 0) {
+                    setDialog({
+                      visible: true,
+                      title: 'Valid Budget Required',
+                      message: 'Please enter a monthly budget greater than 0.',
+                      tone: 'danger',
+                      confirmLabel: 'OK',
+                    });
+                    return;
+                  }
                   if (onSaveProfile) {
                     await onSaveProfile({
-                      userName: userName.trim() || 'Aryan',
-                      monthlyBudget: parseInt(budgetText, 10) || 30000,
+                      userName: trimmedName,
+                      monthlyBudget: parsedBudget,
                       gestureType: doubleShakeOn ? 'shake' : 'double_tap',
                       workspaceMode,
                     });

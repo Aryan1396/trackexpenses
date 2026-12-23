@@ -127,7 +127,7 @@ export function CashbookScreen({
           </Text>
           <Pressable
             onPress={() => {
-              setCountedText(String(summary.expectedClosingCashPaise / 100));
+              setCountedText('');
               setClosingNote('');
               setClosingModal(true);
             }}

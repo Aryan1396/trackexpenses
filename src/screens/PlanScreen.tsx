@@ -94,6 +94,8 @@ export function PlanScreen({
   const [billTitle, setBillTitle] = useState('');
   const [billAmt, setBillAmt] = useState('');
   const [billDay, setBillDay] = useState('10');
+  const [contribGoalId, setContribGoalId] = useState<number | null>(null);
+  const [contribAmt, setContribAmt] = useState('500');
 
   const [goalModal, setGoalModal] = useState(false);
   const [goalName, setGoalName] = useState('');
@@ -340,14 +342,17 @@ export function PlanScreen({
                     {g.name}
                   </Text>
                   <Pressable
-                    onPress={() => onContributeGoal(g.id, 500)}
+                    onPress={() => {
+                      setContribAmt('500');
+                      setContribGoalId(g.id);
+                    }}
                     style={[
                       styles.statusChip,
                       { backgroundColor: theme.bgSubtle, borderColor: theme.border },
                     ]}
                   >
                     <Text style={[styles.statusChipText, { color: theme.mainComp }]}>
-                      + {currency}500
+                      + Contribute
                     </Text>
                   </Pressable>
                 </View>
@@ -553,7 +558,7 @@ export function PlanScreen({
               value={billDay}
               onChangeText={(t) => setBillDay(t.replace(/[^0-9]/g, '').slice(0, 2))}
               keyboardType="numeric"
-              placeholder="Due day (1-28)"
+              placeholder="Due day (1-31)"
               placeholderTextColor={theme.textSecondary}
               style={[
                 styles.input,
@@ -647,6 +652,72 @@ export function PlanScreen({
                   setGoalName('');
                   setGoalTarget('');
                   setGoalModal(false);
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Contribute to Goal Modal */}
+      <Modal
+        visible={contribGoalId !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setContribGoalId(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              Contribute to Goal
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {['500', '1000', '2000', '5000'].map((preset) => (
+                <Pressable
+                  key={preset}
+                  onPress={() => setContribAmt(preset)}
+                  style={[
+                    styles.statusChip,
+                    {
+                      backgroundColor: contribAmt === preset ? theme.mainComp : theme.bgSubtle,
+                      borderColor: contribAmt === preset ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.statusChipText, { color: contribAmt === preset ? theme.mainCompText : theme.textPrimary }]}>
+                    {currency}{preset}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              value={contribAmt}
+              onChangeText={(t) => setContribAmt(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Custom amount (${currency})`}
+              placeholderTextColor={theme.textSecondary}
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+              ]}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setContribGoalId(null)}
+                style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  const amt = parseFloat(contribAmt) || 0;
+                  if (contribGoalId && amt > 0) {
+                    await onContributeGoal(contribGoalId, amt);
+                    setContribGoalId(null);
+                  }
                 }}
                 style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
               >

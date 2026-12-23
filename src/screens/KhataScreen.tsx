@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -77,6 +78,7 @@ export function KhataScreen({
   const [splitError, setSplitError] = useState('');
   const [splitIncludeYou, setSplitIncludeYou] = useState(true);
   const [splitMode, setSplitMode] = useState<PaymentMode>('UPI');
+  const [splitCategoryId, setSplitCategoryId] = useState<number>(categories[0]?.id ?? 1);
   const [splitGroupId, setSplitGroupId] = useState<number | null>(groups[0]?.id ?? null);
   const [groupModal, setGroupModal] = useState(false);
   const [groupName, setGroupName] = useState('');
@@ -639,6 +641,11 @@ export function KhataScreen({
               )}
             </View>
 
+            <ScrollView
+              style={{ maxHeight: 420 }}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 10, paddingBottom: 4 }}
+            >
             <TextInput
               value={splitTitle}
               onChangeText={setSplitTitle}
@@ -660,6 +667,99 @@ export function KhataScreen({
                 { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
               ]}
             />
+
+            {groups.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                <Pressable
+                  onPress={() => setSplitGroupId(null)}
+                  style={[
+                    styles.modeChip,
+                    {
+                      flex: 0,
+                      paddingHorizontal: 10,
+                      backgroundColor: splitGroupId === null ? theme.mainComp : theme.bgSubtle,
+                      borderColor: splitGroupId === null ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.modeText, { color: splitGroupId === null ? theme.mainCompText : theme.textPrimary }]}>
+                    No Group
+                  </Text>
+                </Pressable>
+                {groups.map((g) => {
+                  const active = splitGroupId === g.id;
+                  return (
+                    <Pressable
+                      key={`sg-${g.id}`}
+                      onPress={() => setSplitGroupId(g.id)}
+                      style={[
+                        styles.modeChip,
+                        {
+                          flex: 0,
+                          paddingHorizontal: 10,
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {g.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
+                const active = splitMode === m;
+                return (
+                  <Pressable
+                    key={`sm-${m}`}
+                    onPress={() => setSplitMode(m)}
+                    style={[
+                      styles.modeChip,
+                      {
+                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                        borderColor: active ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                      {m}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {categories.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {categories.map((c) => {
+                  const active = splitCategoryId === c.id;
+                  return (
+                    <Pressable
+                      key={`sc-${c.id}`}
+                      onPress={() => setSplitCategoryId(c.id)}
+                      style={[
+                        styles.modeChip,
+                        {
+                          flex: 0,
+                          paddingHorizontal: 10,
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {c.emoji} {c.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
 
             <Pressable
               onPress={() => setSplitIncludeYou((v) => !v)}
@@ -834,6 +934,7 @@ export function KhataScreen({
             {splitError ? (
               <Text style={[styles.itemSub, { color: theme.expense }]}>{splitError}</Text>
             ) : null}
+            </ScrollView>
 
             <View style={styles.modalActions}>
               <Pressable
@@ -865,7 +966,7 @@ export function KhataScreen({
                         name: p.name,
                         value: splitMethod === 'equal' ? undefined : toVal(splitValues[`person:${p.id}`]),
                       })),
-                      categoryId: categories[0]?.id ?? 1,
+                      categoryId: splitCategoryId,
                       paymentMode: splitMode,
                     });
                     setSplitModal(false);

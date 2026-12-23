@@ -49,8 +49,24 @@ export function QuickAddModal({
   const [entryType, setEntryType] = useState<EntryType>('expense');
   const [amountText, setAmountText] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
+  const pickAccountForMode = (mode: PaymentMode, accs: Account[]) => {
+    if (accs.length === 0) return null;
+    if (mode === 'Cash') return (accs.find((a) => a.kind === 'cash') ?? accs[0]).id;
+    if (mode === 'Card') {
+      return (
+        accs.find((a) => a.kind === 'credit_card') ??
+        accs.find((a) => a.kind !== 'cash') ??
+        accs[0]
+      ).id;
+    }
+    return (
+      accs.find((a) => a.kind === 'bank') ??
+      accs.find((a) => a.kind !== 'cash') ??
+      accs[0]
+    ).id;
+  };
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(
-    accounts[0]?.id ?? null
+    pickAccountForMode('UPI', accounts)
   );
   const [selectedCategoryId, setSelectedCategoryId] = useState<number>(
     categories[0]?.id ?? 1
@@ -60,24 +76,34 @@ export function QuickAddModal({
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const amountInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const wasVisibleRef = useRef(false);
+  const accountManuallyPickedRef = useRef(false);
 
   useEffect(() => {
-    if (visible) {
+    if (visible && !wasVisibleRef.current) {
       setEntryType(initialType);
       setError('');
       setAmountText('');
       setNote('');
       setDateChoice('today');
       setShowMore(false);
-      if (!categories.some((c) => c.id === selectedCategoryId) && categories[0]) {
+      setPaymentMode('UPI');
+      accountManuallyPickedRef.current = false;
+      setSelectedAccountId(pickAccountForMode('UPI', accounts));
+      if (categories[0] && !categories.some((c) => c.id === selectedCategoryId)) {
+        setSelectedCategoryId(categories[0].id);
+      }
+      setTimeout(() => amountInputRef.current?.focus(), 140);
+    } else if (visible) {
+      if (categories[0] && !categories.some((c) => c.id === selectedCategoryId)) {
         setSelectedCategoryId(categories[0].id);
       }
       if (accounts.length > 0 && !accounts.some((a) => a.id === selectedAccountId)) {
-        setSelectedAccountId(accounts[0].id);
+        setSelectedAccountId(pickAccountForMode(paymentMode, accounts));
       }
-      setTimeout(() => amountInputRef.current?.focus(), 140);
     }
-  }, [visible, initialType, categories, selectedCategoryId, accounts, selectedAccountId]);
+    wasVisibleRef.current = visible;
+  }, [visible, initialType, categories, accounts, selectedCategoryId, selectedAccountId, paymentMode]);
 
   const handleSave = async () => {
     const amt = parseFloat(amountText) || 0;
@@ -190,7 +216,12 @@ export function QuickAddModal({
                   return (
                     <Pressable
                       key={m}
-                      onPress={() => setPaymentMode(m)}
+                      onPress={() => {
+                        setPaymentMode(m);
+                        if (!accountManuallyPickedRef.current) {
+                          setSelectedAccountId(pickAccountForMode(m, accounts));
+                        }
+                      }}
                       style={[
                         styles.modeChip,
                         {
@@ -299,6 +330,7 @@ export function QuickAddModal({
                           <Pressable
                             key={acc.id}
                             onPress={() => {
+                              accountManuallyPickedRef.current = true;
                               setSelectedAccountId(acc.id);
                               if (acc.kind === 'cash') setPaymentMode('Cash');
                               else if (acc.kind === 'credit_card') setPaymentMode('Card');

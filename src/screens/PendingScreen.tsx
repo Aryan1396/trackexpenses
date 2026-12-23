@@ -28,6 +28,7 @@ interface PendingScreenProps {
     }
   ) => void;
   onDismissPending: (pendingId: number) => void;
+  onRestorePending?: (item: PendingTransaction) => void;
 }
 
 export function PendingScreen({
@@ -40,6 +41,7 @@ export function PendingScreen({
   pendingTransactions,
   onApprovePending,
   onDismissPending,
+  onRestorePending,
 }: PendingScreenProps) {
   const [remarks, setRemarks] = useState<Record<number, string>>({});
   const [kinds, setKinds] = useState<Record<number, EntryKind>>({});
@@ -47,6 +49,8 @@ export function PendingScreen({
   const [fromAccMap, setFromAccMap] = useState<Record<number, number>>({});
   const [toAccMap, setToAccMap] = useState<Record<number, number>>({});
   const [rememberMap, setRememberMap] = useState<Record<number, boolean>>({});
+  const [errorMap, setErrorMap] = useState<Record<number, string>>({});
+  const [lastDismissed, setLastDismissed] = useState<PendingTransaction | null>(null);
 
   return (
     <View style={styles.container}>
@@ -60,6 +64,37 @@ export function PendingScreen({
           </Text>
         </View>
       </View>
+
+      {lastDismissed && (
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: theme.bgCard,
+              borderColor: theme.border,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingVertical: 10,
+            },
+          ]}
+        >
+          <Text style={[styles.rememberText, { color: theme.textPrimary, flex: 1 }]}>
+            Dismissed {formatCurrency(lastDismissed.amount, currency)} ({lastDismissed.note || 'Pending'})
+          </Text>
+          {onRestorePending && (
+            <Pressable
+              onPress={() => {
+                onRestorePending(lastDismissed);
+                setLastDismissed(null);
+              }}
+              style={[styles.miniChip, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+            >
+              <Text style={[styles.miniChipText, { color: theme.mainCompText }]}>Undo</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
 
       {pendingTransactions.length === 0 ? (
         <View
@@ -110,7 +145,10 @@ export function PendingScreen({
                     </Text>
                   </View>
                   <Pressable
-                    onPress={() => onDismissPending(p.id)}
+                    onPress={() => {
+                      setLastDismissed(p);
+                      onDismissPending(p.id);
+                    }}
                     hitSlop={8}
                     style={[styles.dismissBtn, { backgroundColor: theme.bgSubtle }]}
                   >
@@ -278,49 +316,100 @@ export function PendingScreen({
                   </Text>
                 </Pressable>
 
-                <Text style={[styles.pickLabel, { color: theme.textSecondary }]}>
-                  TAP CATEGORY TO APPROVE &amp; SAVE
-                </Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.catRow}
-                >
-                  {categories.map((c) => (
-                    <Pressable
-                      key={c.id}
-                      onPress={() => {
-                        const selectedKind = kinds[p.id] ?? 'expense';
-                        const fromAcc = fromAccMap[p.id] ?? accounts[0]?.id ?? null;
-                        const toAcc = toAccMap[p.id] ?? accounts[1]?.id ?? null;
-                        if (selectedKind === 'self_transfer' && fromAcc && toAcc && fromAcc === toAcc) {
-                          return;
+                {errorMap[p.id] ? (
+                  <Text style={[styles.rememberText, { color: theme.expense }]}>
+                    {errorMap[p.id]}
+                  </Text>
+                ) : null}
+
+                {(kinds[p.id] ?? 'expense') === 'self_transfer' ? (
+                  <Pressable
+                    onPress={() => {
+                      if (accounts.length < 2) {
+                        setErrorMap((prev) => ({
+                          ...prev,
+                          [p.id]: 'Add at least 2 accounts to approve a self-transfer.',
+                        }));
+                        return;
+                      }
+                      const fromAcc = fromAccMap[p.id] ?? accounts[0]?.id ?? null;
+                      const toAcc = toAccMap[p.id] ?? accounts[1]?.id ?? null;
+                      if (!fromAcc || !toAcc || fromAcc === toAcc) {
+                        setErrorMap((prev) => ({
+                          ...prev,
+                          [p.id]: 'Select two different source and destination accounts.',
+                        }));
+                        return;
+                      }
+                      setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
+                      onApprovePending(
+                        p.id,
+                        categories[0]?.id ?? 1,
+                        currentRemark.trim() || p.note || 'Self transfer',
+                        {
+                          workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
+                          entryKind: 'self_transfer',
+                          accountId: fromAcc,
+                          toAccountId: toAcc,
+                          rememberRule: false,
                         }
-                        onApprovePending(
-                          p.id,
-                          c.id,
-                          currentRemark.trim() || p.note || 'Auto-logged',
-                          {
-                            workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
-                            entryKind: selectedKind,
-                            accountId: selectedKind === 'self_transfer' ? fromAcc : undefined,
-                            toAccountId: selectedKind === 'self_transfer' ? toAcc : undefined,
-                            rememberRule: Boolean(rememberMap[p.id]),
-                          }
-                        );
-                      }}
-                      style={[
-                        styles.catChip,
-                        { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-                      ]}
+                      );
+                    }}
+                    style={[
+                      styles.catChip,
+                      {
+                        backgroundColor: theme.mainComp,
+                        borderColor: theme.mainComp,
+                        justifyContent: 'center',
+                      },
+                    ]}
+                  >
+                    <Ionicons name="swap-horizontal" size={16} color={theme.mainCompText} />
+                    <Text style={[styles.catChipText, { color: theme.mainCompText }]}>
+                      Approve Self-Transfer
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <>
+                    <Text style={[styles.pickLabel, { color: theme.textSecondary }]}>
+                      TAP CATEGORY TO APPROVE &amp; SAVE
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.catRow}
                     >
-                      <Text style={{ fontSize: 14 }}>{c.emoji}</Text>
-                      <Text style={[styles.catChipText, { color: theme.textPrimary }]}>
-                        {c.name}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
+                      {categories.map((c) => (
+                        <Pressable
+                          key={c.id}
+                          onPress={() => {
+                            const selectedKind = kinds[p.id] ?? 'expense';
+                            setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
+                            onApprovePending(
+                              p.id,
+                              c.id,
+                              currentRemark.trim() || p.note || 'Auto-logged',
+                              {
+                                workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
+                                entryKind: selectedKind,
+                                rememberRule: Boolean(rememberMap[p.id]),
+                              }
+                            );
+                          }}
+                          style={[
+                            styles.catChip,
+                            { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                          ]}
+                        >
+                          <Text style={{ fontSize: 14 }}>{c.emoji}</Text>
+                          <Text style={[styles.catChipText, { color: theme.textPrimary }]}>
+                            {c.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  </>
+                )}
               </View>
             );
           })}
