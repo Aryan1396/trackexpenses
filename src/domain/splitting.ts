@@ -1,0 +1,101 @@
+export type SplitMethod = 'equal' | 'exact' | 'percentage' | 'shares';
+
+function splitEqualPaise(totalPaise: number, count: number): number[] {
+  const safeTotal = Math.round(totalPaise);
+  if (count <= 0) return [];
+  const sign = safeTotal < 0 ? -1 : 1;
+  const absTotal = Math.abs(safeTotal);
+  const base = Math.floor(absTotal / count);
+  const remainder = absTotal % count;
+  return Array.from({ length: count }, (_, idx) => (base + (idx < remainder ? 1 : 0)) * sign);
+}
+
+function splitWeightedPaise(totalPaise: number, weights: number[]): number[] {
+  const safeTotal = Math.round(totalPaise);
+  if (weights.length === 0) return [];
+  const cleanWeights = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+  const weightSum = cleanWeights.reduce((acc, w) => acc + w, 0);
+  if (weightSum <= 0) return splitEqualPaise(safeTotal, weights.length);
+
+  const sign = safeTotal < 0 ? -1 : 1;
+  const absTotal = Math.abs(safeTotal);
+  const raw = cleanWeights.map((w) => (absTotal * w) / weightSum);
+  const floors = raw.map((v) => Math.floor(v));
+  const remaining = absTotal - floors.reduce((acc, v) => acc + v, 0);
+  const order = raw
+    .map((v, idx) => ({ idx, frac: v - floors[idx] }))
+    .sort((a, b) => b.frac - a.frac || a.idx - b.idx);
+  for (let i = 0; i < remaining; i += 1) {
+    floors[order[i % order.length].idx] += 1;
+  }
+  return floors.map((v) => v * sign);
+}
+
+export interface SplitParticipantInput {
+  participantId: string; // 'you' or `person:${id}`
+  name: string;
+  isYou: boolean;
+  /** Used for exact (paise), percentage (0-100), or shares (>0). */
+  value?: number;
+}
+
+export interface SplitAllocationResult {
+  participantId: string;
+  name: string;
+  isYou: boolean;
+  sharePaise: number;
+}
+
+export interface SplitExpenseBreakdown {
+  totalPaise: number;
+  yourExpensePaise: number;
+  totalReceivablePaise: number;
+  allocations: SplitAllocationResult[];
+}
+
+export function calculateSplitBreakdown(params: {
+  totalPaise: number;
+  method: SplitMethod;
+  participants: SplitParticipantInput[];
+}): SplitExpenseBreakdown {
+  const totalPaise = Math.round(params.totalPaise);
+  if (totalPaise <= 0) {
+    throw new Error('Split total must be greater than 0.');
+  }
+  if (params.participants.length === 0) {
+    throw new Error('Select at least one participant.');
+  }
+
+  let shares: number[] = [];
+  if (params.method === 'equal') {
+    shares = splitEqualPaise(totalPaise, params.participants.length);
+  } else if (params.method === 'exact') {
+    shares = params.participants.map((p) => Math.max(0, Math.round(p.value ?? 0)));
+    const exactSum = shares.reduce((a, b) => a + b, 0);
+    if (exactSum !== totalPaise) {
+      throw new Error(`Exact shares (${exactSum}) must equal total (${totalPaise}).`);
+    }
+  } else {
+    const weights = params.participants.map((p) => Math.max(0, Number(p.value ?? 0)));
+    shares = splitWeightedPaise(totalPaise, weights);
+  }
+
+  const allocations: SplitAllocationResult[] = params.participants.map((p, idx) => ({
+    participantId: p.participantId,
+    name: p.name,
+    isYou: p.isYou,
+    sharePaise: shares[idx] ?? 0,
+  }));
+
+  const yourExpensePaise = allocations
+    .filter((a) => a.isYou)
+    .reduce((sum, a) => sum + a.sharePaise, 0);
+  const totalReceivablePaise = totalPaise - yourExpensePaise;
+
+  return {
+    totalPaise,
+    yourExpensePaise,
+    totalReceivablePaise,
+    allocations,
+  };
+}

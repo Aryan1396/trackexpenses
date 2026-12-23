@@ -3,7 +3,13 @@ import {
   exportBackupSnapshot,
   restoreBackupSnapshot,
   TrackerBackupPayload,
+  updateSettings,
 } from '../db/database';
+import {
+  decryptBackupPayload,
+  encryptBackupPayload,
+  isEncryptedBackupEnvelope,
+} from './backup/backupCrypto';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const BACKUP_FILE_NAME = 'tracker_backup.json';
@@ -117,9 +123,18 @@ export async function hasExistingDriveBackup(): Promise<{
 
 export async function backupToGoogleDrive(): Promise<{ modifiedTime: string }> {
   ensureConfigured();
+  const user = await getSignedInGoogleUser();
+  if (!user?.email) {
+    throw new Error('Sign in with Google before backing up.');
+  }
   const { accessToken } = await GoogleSignin.getTokens();
   const snapshot = await exportBackupSnapshot();
-  const jsonBody = JSON.stringify(snapshot);
+  const envelope = encryptBackupPayload(
+    JSON.stringify(snapshot),
+    `tracker-drive-v1:${user.email.toLowerCase()}`,
+    snapshot.exportedAt
+  );
+  const jsonBody = JSON.stringify(envelope);
 
   const existing = await findBackupFileId(accessToken);
 
@@ -139,7 +154,9 @@ export async function backupToGoogleDrive(): Promise<{ modifiedTime: string }> {
       throw new Error(`Drive update failed (${patchResp.status}).`);
     }
     const updated = (await patchResp.json()) as { modifiedTime?: string };
-    return { modifiedTime: updated.modifiedTime || snapshot.exportedAt };
+    const ts = updated.modifiedTime || snapshot.exportedAt;
+    await updateSettings({ lastBackupAt: ts });
+    return { modifiedTime: ts };
   }
 
   const boundary = 'tracker_drive_boundary_987654';
@@ -171,7 +188,9 @@ export async function backupToGoogleDrive(): Promise<{ modifiedTime: string }> {
     throw new Error(`Drive upload failed (${createResp.status}).`);
   }
   const created = (await createResp.json()) as { modifiedTime?: string };
-  return { modifiedTime: created.modifiedTime || snapshot.exportedAt };
+  const ts = created.modifiedTime || snapshot.exportedAt;
+  await updateSettings({ lastBackupAt: ts });
+  return { modifiedTime: ts };
 }
 
 export async function restoreFromGoogleDrive(): Promise<{
@@ -179,6 +198,7 @@ export async function restoreFromGoogleDrive(): Promise<{
   txnCount: number;
 }> {
   ensureConfigured();
+  const user = await getSignedInGoogleUser();
   const { accessToken } = await GoogleSignin.getTokens();
   const existing = await findBackupFileId(accessToken);
   if (!existing) {
@@ -195,7 +215,21 @@ export async function restoreFromGoogleDrive(): Promise<{
     throw new Error(`Drive download failed (${dlResp.status}).`);
   }
 
-  const payload = (await dlResp.json()) as TrackerBackupPayload;
+  const rawJson = (await dlResp.json()) as unknown;
+  let payload: TrackerBackupPayload;
+  if (isEncryptedBackupEnvelope(rawJson)) {
+    if (!user?.email) {
+      throw new Error('Google account email is required to decrypt this backup.');
+    }
+    const decryptedText = decryptBackupPayload(
+      rawJson,
+      `tracker-drive-v1:${user.email.toLowerCase()}`
+    );
+    payload = JSON.parse(decryptedText) as TrackerBackupPayload;
+  } else {
+    payload = rawJson as TrackerBackupPayload;
+  }
+
   await restoreBackupSnapshot(payload);
   return {
     exportedAt: payload.exportedAt || existing.modifiedTime || '',

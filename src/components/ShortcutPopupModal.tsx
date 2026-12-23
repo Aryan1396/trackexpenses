@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
-import { Category, PaymentMode } from '../types';
+import { Category, EntryType, PaymentMode } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, sanitizeAmountInput } from '../utils/format';
@@ -26,6 +26,7 @@ interface ShortcutPopupModalProps {
   onClose: () => void;
   onInstantSave: (data: {
     amount: number;
+    type: EntryType;
     paymentMode: PaymentMode;
     categoryId: number;
     categoryName: string;
@@ -42,6 +43,7 @@ export function ShortcutPopupModal({
   onInstantSave,
 }: ShortcutPopupModalProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [entryType, setEntryType] = useState<EntryType>('expense');
   const [amountText, setAmountText] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
   const [savedSummary, setSavedSummary] = useState('');
@@ -55,6 +57,7 @@ export function ShortcutPopupModal({
     if (visible) {
       if (timerRef.current) clearTimeout(timerRef.current);
       setStep(1);
+      setEntryType('expense');
       setAmountText('');
       setSavedSummary('');
       setError('');
@@ -98,6 +101,7 @@ export function ShortcutPopupModal({
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     await onInstantSave({
       amount: parsedAmount,
+      type: entryType,
       paymentMode,
       categoryId: cat.id,
       categoryName: cat.name,
@@ -164,6 +168,39 @@ export function ShortcutPopupModal({
 
             {step === 1 && (
               <View style={styles.stepBody}>
+                <View
+                  style={[
+                    styles.typeRow,
+                    { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                  ]}
+                >
+                  {(['expense', 'income'] as EntryType[]).map((t) => {
+                    const active = entryType === t;
+                    return (
+                      <Pressable
+                        key={t}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setEntryType(t);
+                        }}
+                        style={[
+                          styles.typeChip,
+                          active && { backgroundColor: theme.mainComp },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.typeChipText,
+                            { color: active ? theme.mainCompText : theme.textSecondary },
+                          ]}
+                        >
+                          {t === 'expense' ? 'Expense' : 'Income'}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
                 <View
                   style={[
                     styles.amountBox,
@@ -356,6 +393,23 @@ const styles = StyleSheet.create({
   },
   stepBody: {
     gap: 12,
+  },
+  typeRow: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 4,
+    gap: 4,
+  },
+  typeChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  typeChipText: {
+    fontSize: 13,
+    fontFamily: FONTS.bold,
   },
   amountBox: {
     flexDirection: 'row',

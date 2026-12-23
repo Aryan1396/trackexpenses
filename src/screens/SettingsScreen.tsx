@@ -7,10 +7,14 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { AppSettings, GestureType } from '../types';
+import { AppSettings } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency } from '../utils/format';
+import { syncAdapter } from '../services/synchronisation/supabaseAdapter';
+import { getPendingSyncCount } from '../db/database';
+import { hashAppPin } from '../domain/security';
+import { AppLanguage, t } from '../localisation/translations';
 import { ThemedDialogModal, ThemedDialogState } from '../components/ThemedDialogModal';
 import {
   backupToGoogleDrive,
@@ -26,7 +30,7 @@ interface SettingsScreenProps {
   theme: ThemePalette;
   settings: AppSettings;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
-  onOpenShortcutPopup?: () => void;
+  onOpenAutomation?: () => void;
   onClearTransactions: () => Promise<void>;
   onRefreshData: () => Promise<void>;
   onLogout?: () => Promise<void>;
@@ -36,6 +40,7 @@ export function SettingsScreen({
   theme,
   settings,
   onUpdateSettings,
+  onOpenAutomation,
   onClearTransactions,
   onRefreshData,
   onLogout,
@@ -44,7 +49,9 @@ export function SettingsScreen({
   const [budgetInput, setBudgetInput] = useState(String(settings.monthlyBudget));
   const [driveUser, setDriveUser] = useState<GoogleDriveUser | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
-  const [lastBackup, setLastBackup] = useState<string>('');
+  const [lastBackup, setLastBackup] = useState<string>(settings.lastBackupAt || '');
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [pinInput, setPinInput] = useState('');
   const [dialog, setDialog] = useState<ThemedDialogState>({
     visible: false,
     title: '',
@@ -53,6 +60,7 @@ export function SettingsScreen({
 
   useEffect(() => {
     getSignedInGoogleUser().then((u) => setDriveUser(u));
+    getPendingSyncCount().then((cnt) => setPendingSyncCount(cnt));
   }, []);
 
   const parsedBudget = parseInt(budgetInput, 10) || 0;
@@ -96,50 +104,31 @@ export function SettingsScreen({
 
   return (
     <View style={styles.container}>
-      {/* Quick Gesture Switcher */}
-      <View
+      {/* Automation & Permissions Centre */}
+      <Pressable
+        onPress={onOpenAutomation}
         style={[
           styles.formCard,
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
-          Active Quick Gesture
-        </Text>
-        <View style={styles.gestureGrid}>
-          {(
-            [
-              { id: 'all', label: '✨ All Global' },
-              { id: 'shake', label: '📳 Double Shake' },
-              { id: 'overlay', label: '🫧 Floating ₹' },
-            ] as Array<{ id: GestureType; label: string }>
-          ).map((g) => {
-            const active = settings.gestureType === g.id;
-            return (
-              <Pressable
-                key={g.id}
-                onPress={() => onUpdateSettings({ gestureType: g.id })}
-                style={[
-                  styles.gestureChip,
-                  {
-                    backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                    borderColor: active ? theme.mainComp : theme.border,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.gestureChipText,
-                    { color: active ? theme.mainCompText : theme.textPrimary },
-                  ]}
-                >
-                  {g.label}
-                </Text>
-              </Pressable>
-            );
-          })}
+        <View style={styles.infoRow}>
+          <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>
+            ⚡ Automation &amp; Permissions
+          </Text>
+          <Text
+            style={[
+              styles.badge,
+              { color: settings.gestureEnabled ? theme.income : theme.textSecondary },
+            ]}
+          >
+            {settings.gestureEnabled ? 'Double Shake On' : 'Manual Mode'}
+          </Text>
         </View>
-      </View>
+        <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+          Manage payment notifications, Bank SMS tracking, Double Shake sensitivity, overlay popup &amp; troubleshooting.
+        </Text>
+      </Pressable>
 
       {/* Profile & Budget Settings */}
       <View
@@ -463,6 +452,147 @@ export function SettingsScreen({
             </Text>
           </Pressable>
         )}
+      </View>
+
+      {/* App Language (English / Gujarati / Hindi) */}
+      <View
+        style={[
+          styles.formCard,
+          { backgroundColor: theme.bgCard, borderColor: theme.border },
+        ]}
+      >
+        <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+          🌐 {t(settings.language, 'language_label')}
+        </Text>
+        <View style={styles.gestureGrid}>
+          {(
+            [
+              { id: 'en', label: 'English' },
+              { id: 'gu', label: 'ગુજરાતી' },
+              { id: 'hi', label: 'हिन्दी' },
+            ] as Array<{ id: AppLanguage; label: string }>
+          ).map((lang) => {
+            const active = (settings.language ?? 'en') === lang.id;
+            return (
+              <Pressable
+                key={lang.id}
+                onPress={() => onUpdateSettings({ language: lang.id })}
+                style={[
+                  styles.gestureChip,
+                  {
+                    backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                    borderColor: active ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.gestureChipText,
+                    { color: active ? theme.mainCompText : theme.textPrimary },
+                  ]}
+                >
+                  {lang.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* App PIN Lock Security */}
+      <View
+        style={[
+          styles.formCard,
+          { backgroundColor: theme.bgCard, borderColor: theme.border },
+        ]}
+      >
+        <View style={styles.infoRow}>
+          <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>
+            🔒 {t(settings.language, 'security_label')}
+          </Text>
+          <Text
+            style={[
+              styles.badge,
+              { color: settings.appPinHash ? theme.income : theme.textSecondary },
+            ]}
+          >
+            {settings.appPinHash ? 'Enabled' : 'Off'}
+          </Text>
+        </View>
+        {settings.appPinHash ? (
+          <Pressable
+            onPress={() => onUpdateSettings({ appPinHash: '' })}
+            style={[
+              styles.dangerBtn,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.dangerText, { color: theme.expense }]}>
+              Disable App PIN Lock
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            <TextInput
+              value={pinInput}
+              onChangeText={(txt) => setPinInput(txt.replace(/[^0-9]/g, '').slice(0, 4))}
+              keyboardType="numeric"
+              secureTextEntry
+              maxLength={4}
+              placeholder="4-digit PIN"
+              placeholderTextColor={theme.textSecondary}
+              style={[
+                styles.input,
+                {
+                  flex: 1,
+                  backgroundColor: theme.bgSubtle,
+                  borderColor: theme.border,
+                  color: theme.textPrimary,
+                },
+              ]}
+            />
+            <Pressable
+              onPress={async () => {
+                if (pinInput.length !== 4) return;
+                await onUpdateSettings({ appPinHash: hashAppPin(pinInput) });
+                setPinInput('');
+              }}
+              style={[
+                styles.gestureChip,
+                { flex: 0, paddingHorizontal: 16, backgroundColor: theme.mainComp, borderColor: theme.mainComp },
+              ]}
+            >
+              <Text style={[styles.gestureChipText, { color: theme.mainCompText }]}>
+                Set PIN
+              </Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
+
+      {/* Shared Cloud Sync Status (Optional) */}
+      <View
+        style={[
+          styles.formCard,
+          { backgroundColor: theme.bgCard, borderColor: theme.border },
+        ]}
+      >
+        <View style={styles.infoRow}>
+          <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>
+            🔗 Shared Group Sync
+          </Text>
+          <Text
+            style={[
+              styles.badge,
+              { color: syncAdapter.isConfigured() ? theme.income : theme.textSecondary },
+            ]}
+          >
+            {syncAdapter.isConfigured() ? 'Supabase Ready' : 'Offline Only'}
+          </Text>
+        </View>
+        <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+          Local-first SQLite outbox ({pendingSyncCount} pending). Personal expenses, SMS, and salary remain private on this device; only shared groups sync when enabled.
+        </Text>
       </View>
       <ThemedDialogModal
         theme={theme}

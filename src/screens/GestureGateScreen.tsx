@@ -20,7 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { PaymentHeroAnimation } from '../components/PaymentHeroAnimation';
 import { ThemedDialogModal, ThemedDialogState } from '../components/ThemedDialogModal';
-import { GestureType } from '../types';
+import { GestureType, WorkspaceUsageMode } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { sanitizeAmountInput } from '../utils/format';
@@ -50,46 +50,16 @@ interface GestureGateScreenProps {
     userName: string;
     monthlyBudget: number;
     gestureType: GestureType;
+    workspaceMode: WorkspaceUsageMode;
   }) => Promise<void>;
   onRestoredFromDrive?: () => Promise<void>;
   onComplete: (data: {
     userName: string;
     monthlyBudget: number;
     gestureType: GestureType;
+    workspaceMode: WorkspaceUsageMode;
   }) => Promise<void>;
 }
-
-const GESTURE_OPTIONS: Array<{
-  id: GestureType;
-  title: string;
-  desc: string;
-  badge: string;
-  icon: keyof typeof Ionicons.glyphMap;
-}> = [
-  {
-    id: 'all',
-    title: 'All Global Gestures (Recommended)',
-    desc: 'Double Shake + Floating ₹ Bubble from Home Screen or any app.',
-    badge: 'Best',
-    icon: 'sparkles-outline',
-  },
-  {
-    id: 'shake',
-    title: 'Double Shake (Global)',
-    desc: 'Shake firmly twice from Home Screen or any app to pop open Quick Add.',
-    badge: 'Motion',
-    icon: 'phone-portrait-outline',
-  },
-  {
-    id: 'overlay',
-    title: 'Floating ₹ Bubble',
-    desc: 'Draggable ₹ bubble over any app. 1 tap opens Quick Add.',
-    badge: '1-Tap',
-    icon: 'layers-outline',
-  },
-];
-
-type PermissionKey = 'overlay' | 'sms' | 'notification';
 
 const PERMISSION_STEPS: Array<{
   key: PermissionKey;
@@ -98,30 +68,31 @@ const PERMISSION_STEPS: Array<{
   icon: keyof typeof Ionicons.glyphMap;
 }> = [
   {
-    key: 'overlay',
-    title: 'Display Over Other Apps',
-    desc: 'Allows the Quick-Add popup to appear on top of your Home Screen or any app.',
-    icon: 'layers-outline',
+    key: 'notification',
+    title: 'Payment Notifications',
+    desc: 'Turn on "Tracker Auto-Pay Reader" to catch UPI (GPay / PhonePe / Paytm) alerts offline.',
+    icon: 'notifications-outline',
   },
   {
     key: 'sms',
     title: 'SMS Auto-Pay Reader',
-    desc: 'Reads bank deduction SMS offline so your payments are logged automatically.',
+    desc: 'Reads official bank debit & card SMS offline so your payments are logged automatically.',
     icon: 'chatbubble-ellipses-outline',
   },
   {
-    key: 'notification',
-    title: 'Notification Access',
-    desc: 'Turn on "Tracker Auto-Pay Reader" to catch UPI (GPay / PhonePe / Paytm) alerts offline.',
-    icon: 'notifications-outline',
+    key: 'overlay',
+    title: 'Display Over Other Apps',
+    desc: 'Allows Double Shake to open the Quick Log popup over your Home Screen or any app.',
+    icon: 'layers-outline',
   },
 ];
+
+type PermissionKey = 'overlay' | 'sms' | 'notification';
 
 export function GestureGateScreen({
   theme,
   initialName,
   initialBudget,
-  initialGestureType = 'all',
   profileDone = false,
   requirePermissionsNow = false,
   onSaveProfile,
@@ -131,7 +102,8 @@ export function GestureGateScreen({
   const insets = useSafeAreaInsets();
   const [userName, setUserName] = useState(initialName || 'Aryan');
   const [budgetText, setBudgetText] = useState(String(initialBudget || 30000));
-  const [selected, setSelected] = useState<GestureType>(initialGestureType || 'all');
+  const [doubleShakeOn, setDoubleShakeOn] = useState(true);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceUsageMode>('personal');
   const [driveUser, setDriveUser] = useState<GoogleDriveUser | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
   const [dialog, setDialog] = useState<ThemedDialogState>({
@@ -166,19 +138,20 @@ export function GestureGateScreen({
   useEffect(() => {
     if (initialBudget > 0) setBudgetText(String(initialBudget));
   }, [initialBudget]);
-  useEffect(() => {
-    if (initialGestureType) setSelected(initialGestureType);
-  }, [initialGestureType]);
 
-  const finishSetup = useCallback(async () => {
-    if (completedRef.current) return;
-    completedRef.current = true;
-    await onComplete({
-      userName: userName.trim() || 'Aryan',
-      monthlyBudget: parseInt(budgetText, 10) || 30000,
-      gestureType: selected,
-    });
-  }, [onComplete, userName, budgetText, selected]);
+  const finishSetup = useCallback(
+    async (enableShake = doubleShakeOn) => {
+      if (completedRef.current) return;
+      completedRef.current = true;
+      await onComplete({
+        userName: userName.trim() || 'Aryan',
+        monthlyBudget: parseInt(budgetText, 10) || 30000,
+        gestureType: enableShake ? 'shake' : 'double_tap',
+        workspaceMode,
+      });
+    },
+    [onComplete, userName, budgetText, doubleShakeOn, workspaceMode]
+  );
 
   const checkPermissions = useCallback(async () => {
     const [overlay, sms, notification] = await Promise.all([
@@ -195,6 +168,7 @@ export function GestureGateScreen({
         setDeniedMsg('');
         const firstUnresolved = PERMISSION_STEPS.findIndex((p) => !next[p.key]);
         if (firstUnresolved === -1) {
+          setPermStep(0);
           finishSetup();
         } else {
           setPermStep(firstUnresolved + 1);
@@ -454,7 +428,7 @@ export function GestureGateScreen({
               </View>
 
               <Text style={[styles.privacyFooter, { color: theme.textSecondary }]}>
-                100% private • Syncs to your own Google Drive
+                Private local tracking • Syncs only what you choose to share
               </Text>
             </View>
           </View>
@@ -543,13 +517,53 @@ export function GestureGateScreen({
                 </View>
               </View>
 
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>
+                  HOW WILL YOU USE TRACKER?
+                </Text>
+                <View style={styles.presetRow}>
+                  {(
+                    [
+                      { id: 'personal', label: 'Personal' },
+                      { id: 'business', label: 'Business' },
+                      { id: 'both', label: 'Both' },
+                    ] as Array<{ id: WorkspaceUsageMode; label: string }>
+                  ).map((wm) => {
+                    const active = workspaceMode === wm.id;
+                    return (
+                      <Pressable
+                        key={wm.id}
+                        onPress={() => setWorkspaceMode(wm.id)}
+                        style={[
+                          styles.presetBtn,
+                          {
+                            backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                            borderColor: active ? theme.mainComp : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.presetText,
+                            { color: active ? theme.mainCompText : theme.textPrimary },
+                          ]}
+                        >
+                          {wm.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
               <Pressable
                 onPress={async () => {
                   if (onSaveProfile) {
                     await onSaveProfile({
                       userName: userName.trim() || 'Aryan',
                       monthlyBudget: parseInt(budgetText, 10) || 30000,
-                      gestureType: selected,
+                      gestureType: doubleShakeOn ? 'shake' : 'double_tap',
+                      workspaceMode,
                     });
                   }
                   setStage('gesture');
@@ -563,7 +577,7 @@ export function GestureGateScreen({
             </View>
           </ScrollView>
         ) : (
-          /* STAGE 2: Quick Gesture & Required Permissions */
+          /* STAGE 2: Optional Double Shake & Optional Automation */
           <>
             <ScrollView
               showsVerticalScrollIndicator={false}
@@ -574,64 +588,59 @@ export function GestureGateScreen({
                   ALMOST READY, {userName.trim() || 'FRIEND'}
                 </Text>
                 <Text style={[styles.title, { color: theme.textPrimary }]}>
-                  Choose your quick gesture.
+                  Quick Log &amp; Required Permissions
                 </Text>
                 <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-                  Pick how you want to pop open Quick Add from anywhere, then allow the required permissions.
+                  All permissions are required to start Tracker and auto-detect payments reliably.
                 </Text>
               </View>
 
               <View style={styles.options}>
-                {GESTURE_OPTIONS.map((opt) => {
-                  const active = selected === opt.id;
-                  return (
-                    <Pressable
-                      key={opt.id}
-                      onPress={() => {
-                        Haptics.selectionAsync().catch(() => {});
-                        setSelected(opt.id);
-                      }}
-                      style={[
-                        styles.optionCard,
-                        {
-                          backgroundColor: theme.bgCard,
-                          borderColor: active ? theme.mainComp : theme.border,
-                          borderWidth: active ? 2 : 1,
-                        },
-                      ]}
-                    >
-                      <View style={[styles.iconBox, { backgroundColor: theme.bgSubtle }]}>
-                        <Ionicons name={opt.icon} size={18} color={theme.mainComp} />
-                      </View>
-                      <View style={styles.optionText}>
-                        <View style={styles.optionTop}>
-                          <Text style={[styles.optionTitle, { color: theme.textPrimary }]}>
-                            {opt.title}
-                          </Text>
-                          <View style={[styles.badge, { backgroundColor: theme.bgSubtle }]}>
-                            <Text style={[styles.badgeText, { color: theme.mainComp }]}>
-                              {opt.badge}
-                            </Text>
-                          </View>
-                        </View>
-                        <Text style={[styles.optionDesc, { color: theme.textSecondary }]}>
-                          {opt.desc}
+                <Pressable
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setDoubleShakeOn((v) => !v);
+                  }}
+                  style={[
+                    styles.optionCard,
+                    {
+                      backgroundColor: theme.bgCard,
+                      borderColor: doubleShakeOn ? theme.mainComp : theme.border,
+                      borderWidth: doubleShakeOn ? 2 : 1,
+                    },
+                  ]}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: theme.bgSubtle }]}>
+                    <Ionicons name="phone-portrait-outline" size={18} color={theme.mainComp} />
+                  </View>
+                  <View style={styles.optionText}>
+                    <View style={styles.optionTop}>
+                      <Text style={[styles.optionTitle, { color: theme.textPrimary }]}>
+                        Double Shake Quick Log
+                      </Text>
+                      <View style={[styles.badge, { backgroundColor: theme.bgSubtle }]}>
+                        <Text style={[styles.badgeText, { color: theme.mainComp }]}>
+                          {doubleShakeOn ? 'On' : 'Off'}
                         </Text>
                       </View>
-                    </Pressable>
-                  );
-                })}
+                    </View>
+                    <Text style={[styles.optionDesc, { color: theme.textSecondary }]}>
+                      Shake twice firmly to pop open Quick Log. Can be paused anytime in Settings.
+                    </Text>
+                  </View>
+                </Pressable>
               </View>
             </ScrollView>
 
-            <View style={styles.footer}>
+            <View style={[styles.footer, { gap: 10 }]}>
               <Pressable
                 onPress={async () => {
                   if (onSaveProfile) {
                     await onSaveProfile({
                       userName: userName.trim() || 'Aryan',
                       monthlyBudget: parseInt(budgetText, 10) || 30000,
-                      gestureType: selected,
+                      gestureType: doubleShakeOn ? 'shake' : 'double_tap',
+                      workspaceMode,
                     });
                   }
                   const firstUnresolved = PERMISSION_STEPS.findIndex(
@@ -647,7 +656,7 @@ export function GestureGateScreen({
                 style={[styles.continueBtn, { backgroundColor: theme.mainComp }]}
               >
                 <Text style={[styles.continueText, { color: theme.mainCompText }]}>
-                  Enable Permissions &amp; Start →
+                  Allow All Permissions &amp; Start →
                 </Text>
               </Pressable>
             </View>
@@ -655,7 +664,7 @@ export function GestureGateScreen({
         )}
       </Animated.View>
 
-      {/* Compact Default-Style Permission Popup Dialog */}
+      {/* Mandatory Permission Prompt */}
       <Modal
         visible={currentPerm !== null}
         transparent

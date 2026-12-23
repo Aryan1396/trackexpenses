@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Category, Transaction } from '../types';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { Category, EntryType, PaymentMode, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
-import { formatCurrency, formatShortCurrency, formatTime, toDateKey } from '../utils/format';
+import { formatCurrency, formatShortCurrency, formatTime, sanitizeAmountInput, toDateKey } from '../utils/format';
+import { filterTransactions } from '../utils/transactionFilters';
 
 interface CalendarScreenProps {
   theme: ThemePalette;
@@ -26,6 +28,12 @@ export function CalendarScreen({
 }: CalendarScreenProps) {
   const [viewDate, setViewDate] = useState(() => new Date());
   const [selectedDateKey, setSelectedDateKey] = useState(() => toDateKey(new Date()));
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterType, setFilterType] = useState<EntryType | 'all'>('all');
+  const [filterMode, setFilterMode] = useState<PaymentMode | 'all'>('all');
+  const [filterCatId, setFilterCatId] = useState<number | 'all'>('all');
+  const [minAmountText, setMinAmountText] = useState('');
 
   const catMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c])),
@@ -76,10 +84,27 @@ export function CalendarScreen({
     };
   }, [transactions, monthPrefix, year, month]);
 
-  const selectedDayTxns = useMemo(
-    () => transactions.filter((t) => t.date === selectedDateKey),
-    [transactions, selectedDateKey]
-  );
+  const selectedDayTxns = useMemo(() => {
+    if (searchOpen) {
+      return filterTransactions(transactions, {
+        query: searchQuery,
+        type: filterType,
+        paymentMode: filterMode,
+        categoryId: filterCatId,
+        minAmount: parseFloat(minAmountText) || 0,
+      });
+    }
+    return transactions.filter((t) => t.date === selectedDateKey);
+  }, [
+    searchOpen,
+    transactions,
+    selectedDateKey,
+    searchQuery,
+    filterType,
+    filterMode,
+    filterCatId,
+    minAmountText,
+  ]);
 
   const selectedDayExpense = useMemo(
     () =>
@@ -97,32 +122,180 @@ export function CalendarScreen({
 
   return (
     <View style={styles.container}>
-      {/* Month Switcher */}
+      {/* Search Toggle */}
       <View style={styles.headerRow}>
         <Text style={[styles.monthTitle, { color: theme.textPrimary }]}>
-          {monthLabel}
+          {searchOpen ? 'Search Activity' : monthLabel}
         </Text>
         <View style={styles.arrows}>
           <Pressable
-            onPress={() => shiftMonth(-1)}
+            onPress={() => setSearchOpen((v) => !v)}
             style={[
               styles.arrowBtn,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
+              {
+                backgroundColor: searchOpen ? theme.mainComp : theme.bgCard,
+                borderColor: searchOpen ? theme.mainComp : theme.border,
+              },
             ]}
           >
-            <Text style={[styles.arrowText, { color: theme.textPrimary }]}>‹</Text>
+            <Ionicons
+              name={searchOpen ? 'calendar-outline' : 'search'}
+              size={16}
+              color={searchOpen ? theme.mainCompText : theme.textPrimary}
+            />
           </Pressable>
-          <Pressable
-            onPress={() => shiftMonth(1)}
-            style={[
-              styles.arrowBtn,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
-            ]}
-          >
-            <Text style={[styles.arrowText, { color: theme.textPrimary }]}>›</Text>
-          </Pressable>
+          {!searchOpen && (
+            <>
+              <Pressable
+                onPress={() => shiftMonth(-1)}
+                style={[
+                  styles.arrowBtn,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.arrowText, { color: theme.textPrimary }]}>‹</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => shiftMonth(1)}
+                style={[
+                  styles.arrowBtn,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.arrowText, { color: theme.textPrimary }]}>›</Text>
+              </Pressable>
+            </>
+          )}
         </View>
       </View>
+
+      {searchOpen && (
+        <View
+          style={[
+            styles.dayCard,
+            { backgroundColor: theme.bgCard, borderColor: theme.border },
+          ]}
+        >
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search merchant, note, or amount..."
+            placeholderTextColor={theme.textSecondary}
+            style={[
+              styles.searchInput,
+              {
+                backgroundColor: theme.bgSubtle,
+                borderColor: theme.border,
+                color: theme.textPrimary,
+              },
+            ]}
+          />
+          <View style={styles.filterRow}>
+            {(['all', 'expense', 'income'] as const).map((t) => (
+              <Pressable
+                key={t}
+                onPress={() => setFilterType(t)}
+                style={[
+                  styles.filterChip,
+                  {
+                    backgroundColor: filterType === t ? theme.mainComp : theme.bgSubtle,
+                    borderColor: filterType === t ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    { color: filterType === t ? theme.mainCompText : theme.textPrimary },
+                  ]}
+                >
+                  {t === 'all' ? 'All' : t === 'expense' ? 'Expense' : 'Income'}
+                </Text>
+              </Pressable>
+            ))}
+            {(['all', 'UPI', 'Cash', 'Card'] as const).map((m) => (
+              <Pressable
+                key={`mode-${m}`}
+                onPress={() => setFilterMode(m)}
+                style={[
+                  styles.filterChip,
+                  {
+                    backgroundColor: filterMode === m ? theme.mainComp : theme.bgSubtle,
+                    borderColor: filterMode === m ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    { color: filterMode === m ? theme.mainCompText : theme.textPrimary },
+                  ]}
+                >
+                  {m === 'all' ? 'Any Mode' : m}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
+            <Pressable
+              onPress={() => setFilterCatId('all')}
+              style={[
+                styles.filterChip,
+                {
+                  backgroundColor: filterCatId === 'all' ? theme.mainComp : theme.bgSubtle,
+                  borderColor: filterCatId === 'all' ? theme.mainComp : theme.border,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.filterChipText,
+                  { color: filterCatId === 'all' ? theme.mainCompText : theme.textPrimary },
+                ]}
+              >
+                All Categories
+              </Text>
+            </Pressable>
+            {categories.map((c) => (
+              <Pressable
+                key={c.id}
+                onPress={() => setFilterCatId(c.id)}
+                style={[
+                  styles.filterChip,
+                  {
+                    backgroundColor: filterCatId === c.id ? theme.mainComp : theme.bgSubtle,
+                    borderColor: filterCatId === c.id ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    { color: filterCatId === c.id ? theme.mainCompText : theme.textPrimary },
+                  ]}
+                >
+                  {c.emoji} {c.name}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <TextInput
+            value={minAmountText}
+            onChangeText={(t) => setMinAmountText(sanitizeAmountInput(t))}
+            keyboardType="numeric"
+            placeholder={`Min amount (e.g. ${currency}500)`}
+            placeholderTextColor={theme.textSecondary}
+            style={[
+              styles.searchInput,
+              {
+                backgroundColor: theme.bgSubtle,
+                borderColor: theme.border,
+                color: theme.textPrimary,
+              },
+            ]}
+          />
+        </View>
+      )}
 
       {/* Month Summary Strip */}
       <View style={styles.summaryRow}>
@@ -310,6 +483,29 @@ export function CalendarScreen({
 
 const styles = StyleSheet.create({
   container: { gap: 14 },
+  searchInput: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    fontFamily: FONTS.semiBold,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  filterChip: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  filterChipText: {
+    fontSize: 11,
+    fontFamily: FONTS.bold,
+  },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',

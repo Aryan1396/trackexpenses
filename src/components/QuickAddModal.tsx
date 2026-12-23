@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -11,14 +11,15 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Category, EntryType, PaymentMode } from '../types';
+import { Account, Category, EntryType, PaymentMode } from '../types';
 import { ThemePalette } from '../theme/colors';
-import { sanitizeAmountInput } from '../utils/format';
+import { sanitizeAmountInput, toDateKey } from '../utils/format';
 
 interface QuickAddModalProps {
   visible: boolean;
   initialType?: EntryType;
   categories: Category[];
+  accounts?: Account[];
   theme: ThemePalette;
   currency: string;
   onClose: () => void;
@@ -28,6 +29,8 @@ interface QuickAddModalProps {
     type: EntryType;
     categoryId: number;
     paymentMode: PaymentMode;
+    accountId?: number | null;
+    date?: string;
     note: string;
   }) => Promise<void>;
 }
@@ -36,6 +39,7 @@ export function QuickAddModal({
   visible,
   initialType = 'expense',
   categories,
+  accounts = [],
   theme,
   currency,
   onClose,
@@ -45,11 +49,17 @@ export function QuickAddModal({
   const [entryType, setEntryType] = useState<EntryType>('expense');
   const [amountText, setAmountText] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(
+    accounts[0]?.id ?? null
+  );
   const [selectedCategoryId, setSelectedCategoryId] = useState<number>(
     categories[0]?.id ?? 1
   );
+  const [dateChoice, setDateChoice] = useState<'today' | 'yesterday'>('today');
+  const [showMore, setShowMore] = useState(false);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const amountInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   useEffect(() => {
     if (visible) {
@@ -57,11 +67,17 @@ export function QuickAddModal({
       setError('');
       setAmountText('');
       setNote('');
+      setDateChoice('today');
+      setShowMore(false);
       if (!categories.some((c) => c.id === selectedCategoryId) && categories[0]) {
         setSelectedCategoryId(categories[0].id);
       }
+      if (accounts.length > 0 && !accounts.some((a) => a.id === selectedAccountId)) {
+        setSelectedAccountId(accounts[0].id);
+      }
+      setTimeout(() => amountInputRef.current?.focus(), 140);
     }
-  }, [visible, initialType, categories, selectedCategoryId]);
+  }, [visible, initialType, categories, selectedCategoryId, accounts, selectedAccountId]);
 
   const handleSave = async () => {
     const amt = parseFloat(amountText) || 0;
@@ -71,11 +87,16 @@ export function QuickAddModal({
     }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     const fallbackCat = categories.find((c) => c.id === selectedCategoryId) ?? categories[0];
+    const targetDate = new Date();
+    if (dateChoice === 'yesterday') targetDate.setDate(targetDate.getDate() - 1);
+
     await onSave({
       amount: amt,
       type: entryType,
       categoryId: fallbackCat?.id ?? 1,
       paymentMode,
+      accountId: selectedAccountId,
+      date: toDateKey(targetDate),
       note: note.trim() || fallbackCat?.name || 'Transaction',
     });
     setAmountText('');
@@ -140,6 +161,7 @@ export function QuickAddModal({
                 Amount ({currency})
               </Text>
               <TextInput
+                ref={amountInputRef}
                 value={amountText}
                 onChangeText={(t) => {
                   setError('');
@@ -235,7 +257,7 @@ export function QuickAddModal({
               </View>
             </View>
 
-            {/* Note */}
+            {/* Note & More Options */}
             <View style={styles.field}>
               <Text style={[styles.label, { color: theme.textSecondary }]}>Note</Text>
               <TextInput
@@ -253,6 +275,90 @@ export function QuickAddModal({
                 ]}
               />
             </View>
+
+            <Pressable
+              onPress={() => setShowMore((v) => !v)}
+              style={{ paddingVertical: 4 }}
+            >
+              <Text style={[styles.newCatLink, { color: theme.mainComp }]}>
+                {showMore ? '▾ Hide options' : '▸ More options (Account & Date)'}
+              </Text>
+            </Pressable>
+
+            {showMore && (
+              <View style={{ gap: 12 }}>
+                {accounts.length > 0 && (
+                  <View style={styles.field}>
+                    <Text style={[styles.label, { color: theme.textSecondary }]}>
+                      Account
+                    </Text>
+                    <View style={styles.modeRow}>
+                      {accounts.map((acc) => {
+                        const active = selectedAccountId === acc.id;
+                        return (
+                          <Pressable
+                            key={acc.id}
+                            onPress={() => {
+                              setSelectedAccountId(acc.id);
+                              if (acc.kind === 'cash') setPaymentMode('Cash');
+                              else if (acc.kind === 'credit_card') setPaymentMode('Card');
+                            }}
+                            style={[
+                              styles.modeChip,
+                              {
+                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                borderColor: active ? theme.mainComp : theme.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                styles.modeText,
+                                { color: active ? theme.mainCompText : theme.textPrimary },
+                              ]}
+                            >
+                              {acc.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: theme.textSecondary }]}>Date</Text>
+                  <View style={styles.modeRow}>
+                    {(['today', 'yesterday'] as const).map((dc) => {
+                      const active = dateChoice === dc;
+                      return (
+                        <Pressable
+                          key={dc}
+                          onPress={() => setDateChoice(dc)}
+                          style={[
+                            styles.modeChip,
+                            {
+                              backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                              borderColor: active ? theme.mainComp : theme.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.modeText,
+                              { color: active ? theme.mainCompText : theme.textPrimary },
+                            ]}
+                          >
+                            {dc === 'today' ? 'Today' : 'Yesterday'}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              </View>
+            )}
 
             {error ? (
               <Text style={[styles.errorText, { color: theme.expense }]}>{error}</Text>

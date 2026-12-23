@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Category, PeriodType, Transaction } from '../types';
+import { Account, Category, PeriodType, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatTime, getGreeting, toDateKey } from '../utils/format';
+import { formatPaise } from '../domain/money';
 import { BarDatum, TrendBarChart } from '../components/TrendBarChart';
 import { HeroCircleBackdrop } from '../components/HeroCircleBackdrop';
 
@@ -15,11 +16,18 @@ interface HomeScreenProps {
   monthlyBudget: number;
   categories: Category[];
   transactions: Transaction[];
+  accounts?: Account[];
+  pendingCount?: number;
   scrollY: Animated.Value;
   onOpenAnalytics: () => void;
   onEditTransaction: (txn: Transaction) => void;
   onDeleteTransaction: (id: number) => void;
+  onAddExpense?: () => void;
   onAddIncome?: () => void;
+  onOpenAccounts?: () => void;
+  onOpenPlan?: () => void;
+  onOpenKhata?: () => void;
+  onOpenPending?: () => void;
   onDoubleTapHero?: () => void;
 }
 
@@ -30,14 +38,22 @@ export function HomeScreen({
   monthlyBudget,
   categories,
   transactions,
+  accounts = [],
+  pendingCount = 0,
   scrollY,
   onOpenAnalytics,
   onEditTransaction,
   onDeleteTransaction,
+  onAddExpense,
   onAddIncome,
+  onOpenAccounts,
+  onOpenPlan,
+  onOpenKhata,
+  onOpenPending,
   onDoubleTapHero,
 }: HomeScreenProps) {
   const [period, setPeriod] = useState<PeriodType>('monthly');
+  const [hideBalance, setHideBalance] = useState(false);
   const [customStart, setCustomStart] = useState(() => {
     const d = new Date();
     d.setDate(1);
@@ -393,15 +409,28 @@ export function HomeScreen({
               <Text style={[styles.heroLabel, { color: theme.heroSub }]}>
                 {periodLabel.toUpperCase()}
               </Text>
-              <View style={[styles.heroBadge, { backgroundColor: theme.heroChip }]}>
-                <Text style={[styles.heroBadgeText, { color: theme.heroText }]}>
-                  {budgetPct}% used
-                </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Pressable
+                  onPress={() => setHideBalance((v) => !v)}
+                  hitSlop={8}
+                  style={[styles.heroBadge, { backgroundColor: theme.heroChip }]}
+                >
+                  <Ionicons
+                    name={hideBalance ? 'eye-off-outline' : 'eye-outline'}
+                    size={13}
+                    color={theme.heroText}
+                  />
+                </Pressable>
+                <View style={[styles.heroBadge, { backgroundColor: theme.heroChip }]}>
+                  <Text style={[styles.heroBadgeText, { color: theme.heroText }]}>
+                    {budgetPct}% used
+                  </Text>
+                </View>
               </View>
             </View>
 
             <Text style={[styles.heroAmount, { color: theme.heroText }]}>
-              {formatCurrency(totalExpense, currency)}
+              {hideBalance ? `${currency} •••••` : formatCurrency(totalExpense, currency)}
             </Text>
 
             <View style={[styles.progressTrack, { backgroundColor: theme.heroChip }]}>
@@ -426,7 +455,7 @@ export function HomeScreen({
                     Income {onAddIncome ? '+' : ''}
                   </Text>
                   <Text style={[styles.statVal, { color: theme.heroText }]}>
-                    {formatCurrency(totalIncome, currency)}
+                    {hideBalance ? `${currency} ••••` : formatCurrency(totalIncome, currency)}
                   </Text>
                 </View>
               </Pressable>
@@ -440,13 +469,125 @@ export function HomeScreen({
                     {totalIncome > 0 ? 'Saved' : 'Budget Left'}
                   </Text>
                   <Text style={[styles.statVal, { color: theme.heroText }]}>
-                    {formatCurrency(savedAmount, currency)}
+                    {hideBalance ? `${currency} ••••` : formatCurrency(savedAmount, currency)}
                   </Text>
                 </View>
               </View>
             </View>
           </Pressable>
         </Animated.View>
+
+        {/* Quick Actions Row */}
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Pressable
+            onPress={onAddExpense}
+            style={[
+              styles.quickActionBtn,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Ionicons name="arrow-up-circle-outline" size={16} color={theme.expense} />
+            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+              Expense
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={onAddIncome}
+            style={[
+              styles.quickActionBtn,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Ionicons name="arrow-down-circle-outline" size={16} color={theme.income} />
+            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+              Income
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={onOpenAccounts}
+            style={[
+              styles.quickActionBtn,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Ionicons name="swap-horizontal-outline" size={16} color={theme.mainComp} />
+            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+              Accounts
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={onOpenPlan}
+            style={[
+              styles.quickActionBtn,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Ionicons name="pie-chart-outline" size={16} color={theme.mainComp} />
+            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+              Plan
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={onOpenKhata}
+            style={[
+              styles.quickActionBtn,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Ionicons name="people-outline" size={16} color={theme.mainComp} />
+            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+              Khata
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Pending Approvals Shortcut */}
+        {pendingCount > 0 && (
+          <Pressable
+            onPress={onOpenPending}
+            style={[
+              styles.pendingBanner,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name="time-outline" size={18} color="#D97706" />
+              <Text style={[styles.pendingBannerText, { color: theme.textPrimary }]}>
+                Pending Approvals
+              </Text>
+            </View>
+            <View style={[styles.pendingCountPill, { backgroundColor: '#D9770622' }]}>
+              <Text style={[styles.pendingCountText, { color: '#D97706' }]}>
+                {pendingCount}
+              </Text>
+            </View>
+          </Pressable>
+        )}
+
+        {/* Accounts Summary */}
+        {accounts.length > 0 && (
+          <Pressable
+            onPress={onOpenAccounts}
+            style={[
+              styles.pendingBanner,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name="wallet-outline" size={18} color={theme.mainComp} />
+              <Text style={[styles.pendingBannerText, { color: theme.textPrimary }]}>
+                {accounts.length} Accounts • Net{' '}
+                {hideBalance
+                  ? `${currency} ••••`
+                  : formatPaise(
+                      accounts.reduce((s, a) => s + a.currentBalancePaise, 0),
+                      currency
+                    )}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
+          </Pressable>
+        )}
 
         {/* Multicolor Spending Trend */}
         <View
@@ -616,6 +757,33 @@ export function HomeScreen({
 
 const styles = StyleSheet.create({
   root: { gap: 4 },
+  quickActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 11,
+  },
+  quickActionText: { fontSize: 12, fontFamily: FONTS.bold },
+  pendingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  pendingBannerText: { fontSize: 13, fontFamily: FONTS.bold },
+  pendingCountPill: {
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  pendingCountText: { fontSize: 12, fontFamily: FONTS.extraBold },
   greetingWrap: {
     paddingHorizontal: 18,
     paddingTop: 14,

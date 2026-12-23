@@ -1,8 +1,11 @@
 import { Linking, NativeModules, PermissionsAndroid, Platform } from 'react-native';
-import { Category, GestureType, PaymentMode } from '../types';
+import { Category, EntryType, GestureType, PaymentMode } from '../types';
+
+export type ShakeSensitivity = 'low' | 'medium' | 'high';
 
 export interface PendingQuickTxn {
   amount: number;
+  type?: EntryType;
   categoryId: number;
   paymentMode: PaymentMode;
   note: string;
@@ -27,6 +30,8 @@ interface TackerGestureNative {
   clearAutoTrackCache(): Promise<boolean>;
   scanRecentPaymentSms(): Promise<number>;
   syncPendingCount(count: number): Promise<boolean>;
+  setShakeSensitivity(level: string): Promise<boolean>;
+  getShakeSensitivity(): Promise<string>;
 }
 
 const nativeModule: TackerGestureNative | undefined = NativeModules.TackerGesture;
@@ -219,5 +224,61 @@ export async function syncPendingCount(count: number): Promise<void> {
     await nativeModule.syncPendingCount(count);
   } catch {
     // ignore
+  }
+}
+
+export async function openOverlaySettings(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    await Linking.sendIntent('android.settings.action.MANAGE_OVERLAY_PERMISSION');
+    return;
+  } catch {}
+  await Linking.openSettings();
+}
+
+export async function hasPostNotificationsPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  if (Number(Platform.Version) < 33) return true;
+  try {
+    return await PermissionsAndroid.check(
+      'android.permission.POST_NOTIFICATIONS' as any
+    );
+  } catch {
+    return true;
+  }
+}
+
+export async function requestPostNotificationsPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  if (Number(Platform.Version) < 33) return true;
+  try {
+    const res = await PermissionsAndroid.request(
+      'android.permission.POST_NOTIFICATIONS' as any
+    );
+    return res === PermissionsAndroid.RESULTS.GRANTED;
+  } catch {
+    return false;
+  }
+}
+
+export async function setShakeSensitivity(level: ShakeSensitivity): Promise<void> {
+  if (Platform.OS !== 'android' || !nativeModule?.setShakeSensitivity) return;
+  try {
+    await nativeModule.setShakeSensitivity(level);
+  } catch {
+    // ignore
+  }
+}
+
+export async function getShakeSensitivity(): Promise<ShakeSensitivity> {
+  if (Platform.OS !== 'android' || !nativeModule?.getShakeSensitivity) {
+    return 'medium';
+  }
+  try {
+    const val = await nativeModule.getShakeSensitivity();
+    if (val === 'low' || val === 'high') return val;
+    return 'medium';
+  } catch {
+    return 'medium';
   }
 }

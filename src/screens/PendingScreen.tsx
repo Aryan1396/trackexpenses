@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Category, PendingTransaction } from '../types';
+import { Category, PendingTransaction, Workspace } from '../types';
+import { EntryKind } from '../domain/accounting';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatTime } from '../utils/format';
@@ -10,8 +11,19 @@ interface PendingScreenProps {
   theme: ThemePalette;
   currency: string;
   categories: Category[];
+  workspaces?: Workspace[];
+  activeWorkspaceId?: number;
   pendingTransactions: PendingTransaction[];
-  onApprovePending: (pendingId: number, categoryId: number, remark?: string) => void;
+  onApprovePending: (
+    pendingId: number,
+    categoryId: number,
+    remark?: string,
+    options?: {
+      workspaceId?: number;
+      entryKind?: EntryKind;
+      rememberRule?: boolean;
+    }
+  ) => void;
   onDismissPending: (pendingId: number) => void;
 }
 
@@ -19,11 +31,16 @@ export function PendingScreen({
   theme,
   currency,
   categories,
+  workspaces = [],
+  activeWorkspaceId = 1,
   pendingTransactions,
   onApprovePending,
   onDismissPending,
 }: PendingScreenProps) {
   const [remarks, setRemarks] = useState<Record<number, string>>({});
+  const [kinds, setKinds] = useState<Record<number, EntryKind>>({});
+  const [wsSelection, setWsSelection] = useState<Record<number, number>>({});
+  const [rememberMap, setRememberMap] = useState<Record<number, boolean>>({});
 
   return (
     <View style={styles.container}>
@@ -112,6 +129,95 @@ export function PendingScreen({
                   ]}
                 />
 
+                {/* Entry Kind + Workspace + Explicit Rule Opt-in */}
+                <View style={styles.optionRow}>
+                  {(
+                    [
+                      { id: 'expense', label: 'Expense' },
+                      { id: 'refund', label: 'Refund' },
+                      { id: 'self_transfer', label: 'Transfer' },
+                    ] as Array<{ id: EntryKind; label: string }>
+                  ).map((k) => {
+                    const selectedKind = kinds[p.id] ?? 'expense';
+                    const active = selectedKind === k.id;
+                    return (
+                      <Pressable
+                        key={k.id}
+                        onPress={() => setKinds((prev) => ({ ...prev, [p.id]: k.id }))}
+                        style={[
+                          styles.miniChip,
+                          {
+                            backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                            borderColor: active ? theme.mainComp : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.miniChipText,
+                            { color: active ? theme.mainCompText : theme.textSecondary },
+                          ]}
+                        >
+                          {k.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {workspaces.length > 1 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.optionRow}
+                  >
+                    {workspaces.map((w) => {
+                      const selWs = wsSelection[p.id] ?? activeWorkspaceId;
+                      const active = selWs === w.id;
+                      return (
+                        <Pressable
+                          key={w.id}
+                          onPress={() =>
+                            setWsSelection((prev) => ({ ...prev, [p.id]: w.id }))
+                          }
+                          style={[
+                            styles.miniChip,
+                            {
+                              backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                              borderColor: active ? theme.mainComp : theme.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.miniChipText,
+                              { color: active ? theme.mainCompText : theme.textSecondary },
+                            ]}
+                          >
+                            {w.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+
+                <Pressable
+                  onPress={() =>
+                    setRememberMap((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
+                  }
+                  style={styles.rememberRow}
+                >
+                  <Ionicons
+                    name={rememberMap[p.id] ? 'checkbox' : 'square-outline'}
+                    size={16}
+                    color={rememberMap[p.id] ? theme.mainComp : theme.textSecondary}
+                  />
+                  <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                    Remember merchant category for future
+                  </Text>
+                </Pressable>
+
                 <Text style={[styles.pickLabel, { color: theme.textSecondary }]}>
                   TAP CATEGORY TO APPROVE &amp; SAVE
                 </Text>
@@ -127,7 +233,12 @@ export function PendingScreen({
                         onApprovePending(
                           p.id,
                           c.id,
-                          currentRemark.trim() || p.note || 'Auto-logged'
+                          currentRemark.trim() || p.note || 'Auto-logged',
+                          {
+                            workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
+                            entryKind: kinds[p.id] ?? 'expense',
+                            rememberRule: Boolean(rememberMap[p.id]),
+                          }
                         )
                       }
                       style={[
@@ -153,6 +264,21 @@ export function PendingScreen({
 
 const styles = StyleSheet.create({
   container: { gap: 14 },
+  optionRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
+  miniChip: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  miniChipText: { fontSize: 11, fontFamily: FONTS.bold },
+  rememberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  rememberText: { fontSize: 12, fontFamily: FONTS.medium },
   headerRow: { gap: 4 },
   title: { fontSize: 18, fontFamily: FONTS.extraBold },
   subtitle: { fontSize: 12, fontFamily: FONTS.medium },

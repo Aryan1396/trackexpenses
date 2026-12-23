@@ -11,7 +11,38 @@ import {
   sanitizeAmountInput,
   toDateKey,
 } from '../src/utils/format.ts';
-import type { Category } from '../src/types.ts';
+import {
+  allocateSplitPaise,
+  allocateWeightedPaise,
+  formatPaise,
+  fromPaise,
+  toPaise,
+} from '../src/domain/money.ts';
+import {
+  buildJournalPostings,
+  computeKhataNetDeltaPaise,
+  type EntryKind,
+  summarizeLedgerPostings,
+} from '../src/domain/accounting.ts';
+import { filterTransactions } from '../src/utils/transactionFilters.ts';
+import { calculateSafeToSpend } from '../src/domain/salaryPlan.ts';
+import { SUPABASE_CONFIG } from '../src/services/synchronisation/supabaseConfig.ts';
+import { calculateSplitBreakdown } from '../src/domain/splitting.ts';
+import { buildPaymentReminderMessage } from '../src/domain/reminders.ts';
+import {
+  buildOutstandingPartiesCsv,
+  calculateDailyCashSummary,
+} from '../src/domain/cashbook.ts';
+import { hasBusinessPermission } from '../src/domain/staffRoles.ts';
+import { parseAndReconcilePartiesCsv } from '../src/domain/importReconcile.ts';
+import { hashAppPin, verifyAppPin } from '../src/domain/security.ts';
+import { t } from '../src/localisation/translations.ts';
+import {
+  decryptBackupPayload,
+  encryptBackupPayload,
+  isEncryptedBackupEnvelope,
+} from '../src/services/backup/backupCrypto.ts';
+import type { BusinessParty, BusinessPartyEntry, Category, Transaction } from '../src/types.ts';
 
 const MOCK_CATEGORIES: Category[] = [
   { id: 1, name: 'Food', emoji: '🍔', color: '#F97316', monthlyBudget: 9000, isCustom: false },
@@ -256,4 +287,414 @@ test('Format & input sanitization utilities handle edge cases', () => {
   assert.equal(toDateKey(new Date(2026, 0, 5)), '2026-01-05');
   assert.equal(sanitizeAmountInput('₹1,250.567abc'), '1250.56');
   assert.equal(sanitizeAmountInput('12.3.45'), '12.34');
+});
+
+test('Integer paise conversion and deterministic split remainder allocation', () => {
+  assert.equal(toPaise(10), 1000);
+  assert.equal(toPaise(100.5), 10050);
+  assert.equal(toPaise('1,200.75'), 120075);
+  assert.equal(fromPaise(10050), 100.5);
+  assert.equal(formatPaise(1254895075), '₹1,25,48,950.75');
+  assert.equal(formatPaise(1845000), '₹18,450');
+
+  // Splitting ₹100 (10000 paise) among 3 people => ₹33.34, ₹33.33, ₹33.33
+  const equal3 = allocateSplitPaise(10000, 3);
+  assert.deepEqual(equal3, [3334, 3333, 3333]);
+  assert.equal(
+    equal3.reduce((a, b) => a + b, 0),
+    10000
+  );
+
+  const weighted = allocateWeightedPaise(10000, [1, 1, 1]);
+  assert.deepEqual(weighted, [3334, 3333, 3333]);
+  assert.equal(
+    weighted.reduce((a, b) => a + b, 0),
+    10000
+  );
+});
+
+test('Double-entry accounting postings balance to 0 and classify financial scenarios accurately', () => {
+  const allKinds: EntryKind[] = [
+    'expense',
+    'income',
+    'loan_given',
+    'loan_repayment_received',
+    'loan_borrowed',
+    'loan_repayment_paid',
+    'self_transfer',
+    'atm_withdrawal',
+    'wallet_topup',
+    'credit_card_purchase',
+    'credit_card_payment',
+    'refund',
+    'reversal',
+    'opening_balance',
+    'owner_contribution',
+    'owner_drawing',
+  ];
+
+  for (const kind of allKinds) {
+    const postings = buildJournalPostings({
+      kind,
+      amountPaise: 50000,
+      accountId: 1,
+      toAccountId: 2,
+    });
+    const sum = postings.reduce((acc, p) => acc + p.deltaPaise, 0);
+    assert.equal(sum, 0, `Journal postings for ${kind} must sum to 0`);
+  }
+
+  // Example C: Loan given ₹2,000 -> bank -₹2,000, receivable +₹2,000, expense ₹0
+  const loanGiven = summarizeLedgerPostings(
+    buildJournalPostings({ kind: 'loan_given', amountPaise: 200000, accountId: 1 })
+  );
+  assert.equal(loanGiven.netAssetDeltaPaise, -200000);
+  assert.equal(loanGiven.receivableDeltaPaise, 200000);
+  assert.equal(loanGiven.expenseDeltaPaise, 0);
+
+  // Example D: Repayment received ₹500 -> bank +₹500, receivable -₹500, income ₹0
+  const repayment = summarizeLedgerPostings(
+    buildJournalPostings({ kind: 'loan_repayment_received', amountPaise: 50000, accountId: 1 })
+  );
+  assert.equal(repayment.netAssetDeltaPaise, 50000);
+  assert.equal(repayment.receivableDeltaPaise, -50000);
+  assert.equal(repayment.incomeDeltaPaise, 0);
+
+  // Example E: Self-transfer ₹5,000 -> wealth unchanged, expense ₹0, income ₹0
+  const transfer = summarizeLedgerPostings(
+    buildJournalPostings({ kind: 'self_transfer', amountPaise: 500000, accountId: 1, toAccountId: 2 })
+  );
+  assert.equal(transfer.netAssetDeltaPaise, 0);
+  assert.equal(transfer.expenseDeltaPaise, 0);
+  assert.equal(transfer.incomeDeltaPaise, 0);
+
+  // Example F: Credit card purchase ₹1,000 -> expense +₹1,000, payable +₹1,000, bank unchanged
+  const cardBuy = summarizeLedgerPostings(
+    buildJournalPostings({ kind: 'credit_card_purchase', amountPaise: 100000, accountId: 3 })
+  );
+  assert.equal(cardBuy.expenseDeltaPaise, 100000);
+  assert.equal(cardBuy.payableDeltaPaise, 100000);
+  assert.equal(cardBuy.netAssetDeltaPaise, 0);
+
+  // Credit card bill payment ₹1,000 -> bank -₹1,000, payable -₹1,000, additional expense ₹0
+  const cardPay = summarizeLedgerPostings(
+    buildJournalPostings({ kind: 'credit_card_payment', amountPaise: 100000, accountId: 1, toAccountId: 3 })
+  );
+  assert.equal(cardPay.netAssetDeltaPaise, -100000);
+  assert.equal(cardPay.payableDeltaPaise, -100000);
+  assert.equal(cardPay.expenseDeltaPaise, 0);
+});
+
+test('Activity multi-filter search combines category, amount, mode, and query', () => {
+  const txns: Transaction[] = [
+    {
+      id: 1,
+      amount: 650,
+      type: 'expense',
+      categoryId: 1,
+      paymentMode: 'UPI',
+      note: 'Zomato Dinner',
+      date: '2026-06-12',
+      createdAt: '2026-06-12T20:00:00.000Z',
+    },
+    {
+      id: 2,
+      amount: 120,
+      type: 'expense',
+      categoryId: 1,
+      paymentMode: 'UPI',
+      note: 'Chai',
+      date: '2026-06-12',
+      createdAt: '2026-06-12T10:00:00.000Z',
+    },
+    {
+      id: 3,
+      amount: 900,
+      type: 'expense',
+      categoryId: 1,
+      paymentMode: 'Cash',
+      note: 'Restaurant',
+      date: '2026-06-14',
+      createdAt: '2026-06-14T21:00:00.000Z',
+    },
+    {
+      id: 4,
+      amount: 50000,
+      type: 'income',
+      categoryId: 1,
+      paymentMode: 'UPI',
+      note: 'Salary',
+      date: '2026-06-01',
+      createdAt: '2026-06-01T09:00:00.000Z',
+    },
+  ];
+
+  const matched = filterTransactions(txns, {
+    type: 'expense',
+    categoryId: 1,
+    paymentMode: 'UPI',
+    minAmount: 500,
+    query: 'zomato',
+  });
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].id, 1);
+});
+
+test('Unknown individual UPI payees stay pending instead of auto-categorising', () => {
+  const emptyRules = new Map<string, number>();
+  for (const name of ['Ramesh', 'Mahesh', 'Suresh']) {
+    const res = resolveAutoCategoryMatch(
+      `Paid ₹60 to ${name} via UPI`,
+      name,
+      MOCK_CATEGORIES,
+      emptyRules
+    );
+    assert.deepEqual(res, { categoryId: null, matched: false });
+  }
+});
+
+test('Safe-to-spend engine calculates allocations, bills, and daily safe spend accurately', () => {
+  const unconfigured = calculateSafeToSpend({
+    takeHomePaise: 0,
+    paydayDay: 1,
+    needsPct: 50,
+    wantsPct: 30,
+    savingsPct: 20,
+    unpaidBillsPaise: 0,
+    spentThisCyclePaise: 0,
+  });
+  assert.equal(unconfigured.configured, false);
+
+  // ₹50,000 take-home, 50/30/20 => ₹10,000 savings, ₹13,500 unpaid bills, ₹10,000 spent
+  // Safe to spend = 50,000 - 10,000 - 13,500 - 10,000 = ₹16,500 (1,650,000 paise)
+  const now = new Date(2026, 5, 11); // June 11, payday 1st => 20 days until July 1
+  const res = calculateSafeToSpend({
+    takeHomePaise: 5_000_000,
+    paydayDay: 1,
+    needsPct: 50,
+    wantsPct: 30,
+    savingsPct: 20,
+    unpaidBillsPaise: 1_350_000,
+    spentThisCyclePaise: 1_000_000,
+    now,
+  });
+  assert.equal(res.configured, true);
+  assert.equal(res.daysUntilPayday, 20);
+  assert.equal(res.savingsTargetPaise, 1_000_000);
+  assert.equal(res.safeToSpendPaise, 1_650_000);
+  assert.equal(res.dailySafePaise, 82_500); // ₹825/day
+});
+
+test('Personal Khata tracks lending, borrowing, and partial repayments accurately', () => {
+  // Lend Rahul ₹2,000, receive ₹300 partial repayment => ₹1,700 receivable
+  let net = 0;
+  net += computeKhataNetDeltaPaise('you_gave', 200_000);
+  net += computeKhataNetDeltaPaise('you_received', 30_000);
+  assert.equal(net, 170_000);
+
+  // Borrow ₹500 from Amit, repay ₹200 => -₹300 payable
+  let amitNet = 0;
+  amitNet += computeKhataNetDeltaPaise('you_borrowed', 50_000);
+  amitNet += computeKhataNetDeltaPaise('you_repaid', 20_000);
+  assert.equal(amitNet, -30_000);
+});
+
+test('Supabase configuration uses public URL and publishable key only', () => {
+  assert.ok(SUPABASE_CONFIG.url.startsWith('https://'));
+  assert.ok(SUPABASE_CONFIG.publishableKey.startsWith('sb_publishable_'));
+});
+
+test('Live bill splitting calculates personal expense and friend receivables accurately', () => {
+  // Dinner ₹1,200 paid by You with Rahul, Amit, Neha => ₹300 personal expense + ₹900 receivable
+  const dinner = calculateSplitBreakdown({
+    totalPaise: 120_000,
+    method: 'equal',
+    participants: [
+      { participantId: 'you', name: 'You', isYou: true },
+      { participantId: 'person:1', name: 'Rahul', isYou: false },
+      { participantId: 'person:2', name: 'Amit', isYou: false },
+      { participantId: 'person:3', name: 'Neha', isYou: false },
+    ],
+  });
+  assert.equal(dinner.yourExpensePaise, 30_000);
+  assert.equal(dinner.totalReceivablePaise, 90_000);
+  assert.equal(
+    dinner.allocations.reduce((s, a) => s + a.sharePaise, 0),
+    120_000
+  );
+});
+
+test('Business Khata generates English, Gujarati, and Hindi payment reminders', () => {
+  const en = buildPaymentReminderMessage({
+    language: 'en',
+    partyName: 'Rahul Patel',
+    amountFormatted: '₹520',
+    businessName: 'Patel General Store',
+  });
+  const gu = buildPaymentReminderMessage({
+    language: 'gu',
+    partyName: 'રાહુલ',
+    amountFormatted: '₹520',
+    businessName: 'પટેલ જનરલ સ્ટોર',
+  });
+  const hi = buildPaymentReminderMessage({
+    language: 'hi',
+    partyName: 'राहुल',
+    amountFormatted: '₹520',
+    businessName: 'पटेल जनरल स्टोर',
+  });
+  assert.ok(en.includes('₹520') && en.includes('Patel General Store'));
+  assert.ok(gu.includes('₹520') && gu.includes('બાકી'));
+  assert.ok(hi.includes('₹520') && hi.includes('बकाया'));
+});
+
+test('Cashbook excludes digital UPI sales from physical cash and reconciles daily closing', () => {
+  const txns: Transaction[] = [
+    {
+      id: 1,
+      amount: 8000,
+      amountPaise: 800_000,
+      type: 'income',
+      categoryId: 1,
+      paymentMode: 'Cash',
+      note: 'Cash sales',
+      date: '2026-12-23',
+      createdAt: '2026-12-23T18:00:00.000Z',
+    },
+    {
+      id: 2,
+      amount: 2500,
+      amountPaise: 250_000,
+      type: 'income',
+      categoryId: 1,
+      paymentMode: 'UPI',
+      note: 'UPI sales',
+      date: '2026-12-23',
+      createdAt: '2026-12-23T18:05:00.000Z',
+    },
+    {
+      id: 3,
+      amount: 1500,
+      amountPaise: 150_000,
+      type: 'expense',
+      categoryId: 1,
+      paymentMode: 'Cash',
+      note: 'Shop expense',
+      date: '2026-12-23',
+      createdAt: '2026-12-23T18:10:00.000Z',
+    },
+  ];
+  const entries: BusinessPartyEntry[] = [
+    {
+      id: 1,
+      workspaceId: 2,
+      partyId: 1,
+      direction: 'receive_payment',
+      amountPaise: 200_000,
+      paymentMode: 'Cash',
+      note: 'Cash collection',
+      date: '2026-12-23',
+      createdAt: '2026-12-23T18:15:00.000Z',
+    },
+    {
+      id: 2,
+      workspaceId: 2,
+      partyId: 2,
+      direction: 'pay_supplier',
+      amountPaise: 300_000,
+      paymentMode: 'Cash',
+      note: 'Paid supplier',
+      date: '2026-12-23',
+      createdAt: '2026-12-23T18:20:00.000Z',
+    },
+  ];
+
+  // Opening 5,000 + Cash Sales 8,000 + Cash Coll 2,000 - Cash Exp 1,500 - Supplier 3,000 = 10,500 (1,050,000 paise)
+  const summary = calculateDailyCashSummary({
+    date: '2026-12-23',
+    openingCashPaise: 500_000,
+    transactions: txns,
+    partyEntries: entries,
+  });
+  assert.equal(summary.expectedClosingCashPaise, 1_050_000);
+  assert.equal(summary.digitalSalesPaise, 250_000);
+
+  const parties: BusinessParty[] = [
+    {
+      id: 1,
+      workspaceId: 2,
+      name: 'Rahul Patel',
+      phone: '9876543210',
+      address: '',
+      partyType: 'customer',
+      netBalancePaise: 52_000,
+      createdAt: '2026-12-23T18:00:00.000Z',
+    },
+  ];
+  const csv = buildOutstandingPartiesCsv('Patel General Store', parties);
+  assert.ok(csv.includes('Rahul Patel') && csv.includes('520.00'));
+});
+
+test('Business staff RBAC isolates personal workspace and enforces role permissions', () => {
+  assert.equal(hasBusinessPermission('owner', 'view_personal_workspace'), false);
+  assert.equal(hasBusinessPermission('manager', 'view_personal_workspace'), false);
+  assert.equal(hasBusinessPermission('employee', 'manage_staff'), false);
+  assert.equal(hasBusinessPermission('employee', 'record_party_entry'), true);
+  assert.equal(hasBusinessPermission('accountant', 'view_reports'), true);
+  assert.equal(hasBusinessPermission('accountant', 'save_daily_closing'), false);
+});
+
+test('CSV import reconciliation skips duplicates and computes receivable/payable totals', () => {
+  const existing: BusinessParty[] = [
+    {
+      id: 1,
+      workspaceId: 2,
+      name: 'Rahul Patel',
+      phone: '9876543210',
+      address: '',
+      partyType: 'customer',
+      netBalancePaise: 250_000,
+      createdAt: '2026-12-23T18:00:00.000Z',
+    },
+  ];
+  const csv = [
+    'Party,Type,Phone,Direction,Amount(INR)',
+    'Rahul Patel,customer,9876543210,Receivable,2500.00',
+    'Amit Store,supplier,9988776655,Payable,1200.00',
+    'Neha,customer,9123456789,Receivable,3000.00',
+  ].join('\n');
+
+  const report = parseAndReconcilePartiesCsv(csv, existing);
+  assert.equal(report.totalRows, 3);
+  assert.equal(report.duplicateCount, 1);
+  assert.equal(report.newCount, 2);
+  assert.equal(report.totalReceivablePaise, 550_000);
+  assert.equal(report.totalPayablePaise, 120_000);
+});
+
+test('App PIN hashing verifies valid PIN and rejects wrong PIN', () => {
+  const hash = hashAppPin('4829');
+  assert.ok(hash.length > 8);
+  assert.equal(verifyAppPin('4829', hash), true);
+  assert.equal(verifyAppPin('1234', hash), false);
+});
+
+test('Localisation dictionary translates English, Gujarati, and Hindi strings', () => {
+  assert.equal(t('en', 'nav_home'), 'Home');
+  assert.equal(t('gu', 'nav_home'), 'હોમ');
+  assert.equal(t('hi', 'nav_home'), 'होम');
+});
+
+test('Google Drive backup encryption hides plaintext and rejects wrong keys', () => {
+  const sampleJson = JSON.stringify({ transactions: [{ id: 1, amount: 1450, note: 'Secret Rent' }] });
+  const envelope = encryptBackupPayload(sampleJson, 'tracker-drive-v1:user@example.com');
+  assert.equal(isEncryptedBackupEnvelope(envelope), true);
+  assert.equal(envelope.ciphertext.includes('Secret Rent'), false);
+
+  const decrypted = decryptBackupPayload(envelope, 'tracker-drive-v1:user@example.com');
+  assert.equal(decrypted, sampleJson);
+
+  assert.throws(() => {
+    decryptBackupPayload(envelope, 'tracker-drive-v1:wrong@example.com');
+  });
 });

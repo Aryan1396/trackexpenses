@@ -1,8 +1,152 @@
+import type { EntryKind } from './domain/accounting';
+
 export type ThemeMode = 'light' | 'dark';
 export type PeriodType = 'daily' | 'weekly' | 'monthly' | 'custom';
 export type EntryType = 'expense' | 'income';
 export type PaymentMode = 'UPI' | 'Cash' | 'Card';
 export type ScreenTab = 'home' | 'calendar' | 'pending' | 'analytics' | 'settings';
+export type WorkspaceType = 'personal' | 'business';
+export type AccountKind = 'cash' | 'bank' | 'savings' | 'current' | 'credit_card' | 'wallet';
+
+export interface Workspace {
+  id: number;
+  name: string;
+  type: WorkspaceType;
+  currency: string;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface Account {
+  id: number;
+  workspaceId: number;
+  name: string;
+  kind: AccountKind;
+  maskedId: string;
+  openingBalancePaise: number;
+  currentBalancePaise: number;
+  color: string;
+  isArchived: boolean;
+  createdAt: string;
+}
+
+export interface SavingsGoal {
+  id: number;
+  workspaceId: number;
+  name: string;
+  targetPaise: number;
+  currentPaise: number;
+  targetDate: string;
+  createdAt: string;
+}
+
+export interface RecurringBill {
+  id: number;
+  workspaceId: number;
+  title: string;
+  amountPaise: number;
+  dueDay: number;
+  paidCycleKey: string;
+  createdAt: string;
+}
+
+export type KhataDirection =
+  | 'you_gave'
+  | 'you_received'
+  | 'you_borrowed'
+  | 'you_repaid';
+
+export interface KhataPerson {
+  id: number;
+  workspaceId: number;
+  name: string;
+  phone: string;
+  /** Positive = you will receive; Negative = you will pay; 0 = settled */
+  netBalancePaise: number;
+  createdAt: string;
+}
+
+export interface KhataEntry {
+  id: number;
+  workspaceId: number;
+  personId: number;
+  direction: KhataDirection;
+  amountPaise: number;
+  paymentMode: PaymentMode;
+  note: string;
+  date: string;
+  createdAt: string;
+}
+
+export interface SplitGroup {
+  id: number;
+  workspaceId: number;
+  name: string;
+  groupType: string;
+  createdAt: string;
+}
+
+export type BusinessPartyType = 'customer' | 'supplier' | 'both';
+export type BusinessEntryDirection =
+  | 'give_credit'
+  | 'receive_payment'
+  | 'supplier_purchase'
+  | 'pay_supplier';
+
+export interface BusinessParty {
+  id: number;
+  workspaceId: number;
+  name: string;
+  phone: string;
+  address: string;
+  partyType: BusinessPartyType;
+  /** Positive = customer owes you; Negative = you owe supplier */
+  netBalancePaise: number;
+  createdAt: string;
+}
+
+export interface BusinessPartyEntry {
+  id: number;
+  workspaceId: number;
+  partyId: number;
+  direction: BusinessEntryDirection;
+  amountPaise: number;
+  paymentMode: PaymentMode;
+  note: string;
+  date: string;
+  createdAt: string;
+}
+
+export interface DailyClosing {
+  id: number;
+  workspaceId: number;
+  date: string;
+  openingCashPaise: number;
+  expectedClosingPaise: number;
+  countedCashPaise: number;
+  differencePaise: number;
+  note: string;
+  createdAt: string;
+}
+
+export interface BusinessStaffMember {
+  id: number;
+  workspaceId: number;
+  name: string;
+  phone: string;
+  role: 'owner' | 'manager' | 'employee' | 'accountant' | 'customer';
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  workspaceId: number;
+  entityType: string;
+  entityId: number | null;
+  action: string;
+  payloadJson: string;
+  createdAt: string;
+}
 
 export interface Category {
   id: number;
@@ -16,7 +160,11 @@ export interface Category {
 export interface Transaction {
   id: number;
   amount: number;
+  amountPaise?: number;
   type: EntryType;
+  entryKind?: EntryKind;
+  workspaceId?: number;
+  accountId?: number | null;
   categoryId: number;
   paymentMode: PaymentMode;
   note: string;
@@ -35,6 +183,7 @@ export interface PendingTransaction {
 }
 
 export type GestureType = 'shake' | 'volume' | 'overlay' | 'double_tap' | 'all';
+export type WorkspaceUsageMode = 'personal' | 'business' | 'both';
 
 export interface AppSettings {
   themeMode: ThemeMode;
@@ -44,4 +193,9 @@ export interface AppSettings {
   gestureEnabled: boolean;
   gestureType: GestureType;
   profileDone?: boolean;
+  activeWorkspaceId?: number;
+  workspaceMode?: WorkspaceUsageMode;
+  language?: 'en' | 'gu' | 'hi';
+  appPinHash?: string;
+  lastBackupAt?: string;
 }
