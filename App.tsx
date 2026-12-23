@@ -451,7 +451,7 @@ function TackerAppContent() {
       visible: true,
       title: isSplit ? 'Delete Split Expense?' : 'Delete Transaction?',
       message: isSplit
-        ? 'Deleting this split expense will remove the split record and reverse friend balances. If a friend already made a partial repayment, their Khata balance will flip to show you owe them the repaid amount.'
+        ? 'Deleting this split expense will remove the split record and subtract each friend’s split share from their Khata balance. If repayments exceed other debts, their balance may flip negative.'
         : 'Remove this entry from your offline history?',
       icon: 'trash-outline',
       tone: 'danger',

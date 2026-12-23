@@ -144,8 +144,8 @@ export function GestureGateScreen({
       if (completedRef.current) return;
       completedRef.current = true;
       await onComplete({
-        userName: userName.trim() || 'Aryan',
-        monthlyBudget: parseInt(budgetText, 10) || 30000,
+        userName: userName.trim(),
+        monthlyBudget: parseInt(budgetText, 10) || 0,
         gestureType: enableShake ? 'shake' : 'double_tap',
         workspaceMode,
       });

@@ -33,6 +33,7 @@ interface KhataScreenProps {
     direction: KhataDirection;
     amountRupees: number;
     paymentMode: PaymentMode;
+    accountId?: number | null;
     note?: string;
   }) => Promise<void>;
   onCreateGroup?: (input: { workspaceId: number; name: string; groupType?: string }) => Promise<SplitGroup>;
@@ -96,6 +97,9 @@ export function KhataScreen({
   const [entryModal, setEntryModal] = useState<KhataDirection | null>(null);
   const [entryAmt, setEntryAmt] = useState('');
   const [entryMode, setEntryMode] = useState<PaymentMode>('UPI');
+  const [entryAccountId, setEntryAccountId] = useState<number | null>(
+    (accounts.find((a) => a.kind === 'bank') ?? accounts[0])?.id ?? null
+  );
   const [entryNote, setEntryNote] = useState('');
 
   const selectedPerson = useMemo(
@@ -139,6 +143,7 @@ export function KhataScreen({
       direction: entryModal,
       amountRupees: amt,
       paymentMode: entryMode,
+      accountId: entryAccountId,
       note: entryNote.trim(),
     });
     const list = await onLoadEntries(selectedPerson.id);
@@ -328,30 +333,67 @@ export function KhataScreen({
                   { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
                 ]}
               />
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => (
-                  <Pressable
-                    key={m}
-                    onPress={() => setEntryMode(m)}
-                    style={[
-                      styles.modeChip,
-                      {
-                        backgroundColor: entryMode === m ? theme.mainComp : theme.bgSubtle,
-                        borderColor: entryMode === m ? theme.mainComp : theme.border,
-                      },
-                    ]}
-                  >
-                    <Text
+              {accounts.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  {accounts.map((acc) => {
+                    const active = entryAccountId === acc.id;
+                    return (
+                      <Pressable
+                        key={`ea-${acc.id}`}
+                        onPress={() => {
+                          setEntryAccountId(acc.id);
+                          setEntryMode(
+                            acc.kind === 'cash' ? 'Cash' : acc.kind === 'credit_card' ? 'Card' : 'UPI'
+                          );
+                        }}
+                        style={[
+                          styles.modeChip,
+                          {
+                            flex: 0,
+                            paddingHorizontal: 10,
+                            backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                            borderColor: active ? theme.mainComp : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.modeText,
+                            { color: active ? theme.mainCompText : theme.textPrimary },
+                          ]}
+                        >
+                          {acc.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              ) : (
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => (
+                    <Pressable
+                      key={m}
+                      onPress={() => setEntryMode(m)}
                       style={[
-                        styles.modeText,
-                        { color: entryMode === m ? theme.mainCompText : theme.textPrimary },
+                        styles.modeChip,
+                        {
+                          backgroundColor: entryMode === m ? theme.mainComp : theme.bgSubtle,
+                          borderColor: entryMode === m ? theme.mainComp : theme.border,
+                        },
                       ]}
                     >
-                      {m}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
+                      <Text
+                        style={[
+                          styles.modeText,
+                          { color: entryMode === m ? theme.mainCompText : theme.textPrimary },
+                        ]}
+                      >
+                        {m}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
               <TextInput
                 value={entryNote}
                 onChangeText={setEntryNote}

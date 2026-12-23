@@ -345,7 +345,7 @@ export async function initDatabase(): Promise<void> {
   if (!existingSettings) {
     await db.runAsync(
       'INSERT INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type) VALUES (1, ?, ?, ?, ?, 0, ?)',
-      ['light', 'Aryan', 30000, '₹', 'shake']
+      ['light', '', 0, '₹', 'shake']
     );
   }
 
@@ -445,12 +445,22 @@ async function resolveDefaultAccountId(
   paymentMode: PaymentMode,
   explicitAccountId?: number | null
 ): Promise<number> {
-  if (typeof explicitAccountId === 'number' && explicitAccountId > 0) {
+  if (typeof explicitAccountId === 'number') {
     const owned = await db.getFirstAsync<{ id: number }>(
       'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
       [explicitAccountId, workspaceId]
     );
-    if (owned) return owned.id;
+    if (!owned) {
+      throw new Error('Selected account does not exist in this workspace.');
+    }
+    return owned.id;
+  }
+  if (paymentMode === 'Card') {
+    const cardAcc = await db.getFirstAsync<{ id: number }>(
+      "SELECT id FROM accounts WHERE workspace_id = ? AND kind = 'credit_card' AND is_archived = 0 ORDER BY id ASC LIMIT 1",
+      [workspaceId]
+    );
+    if (cardAcc) return cardAcc.id;
   }
   const defaults = await ensureWorkspaceDefaultAccounts(db, workspaceId);
   return paymentMode === 'Cash' ? defaults.cashAccountId : defaults.bankAccountId;
@@ -925,26 +935,12 @@ export async function clearAllTransactions(workspaceId: number): Promise<void> {
           // Ignore malformed payload
         }
       }
-      await db.runAsync(
-        'DELETE FROM khata_entries WHERE workspace_id = ? AND split_expense_id IS NOT NULL',
-        [workspaceId]
-      );
       await db.runAsync('DELETE FROM split_expenses WHERE workspace_id = ?', [workspaceId]);
-      const people = await db.getAllAsync<{ id: number }>(
-        'SELECT id FROM khata_people WHERE workspace_id = ?',
-        [workspaceId]
-      );
-      for (const p of people) {
-        const agg = await db.getFirstAsync<{ net: number | null }>(
-          "SELECT SUM(CASE WHEN direction = 'you_gave' THEN amount_paise ELSE -amount_paise END) as net FROM khata_entries WHERE person_id = ?",
-          [p.id]
-        );
-        await db.runAsync('UPDATE khata_people SET net_balance_paise = ? WHERE id = ?', [
-          agg?.net ?? 0,
-          p.id,
-        ]);
-      }
     }
+    await db.runAsync('DELETE FROM khata_entries WHERE workspace_id = ?', [workspaceId]);
+    await db.runAsync('UPDATE khata_people SET net_balance_paise = 0 WHERE workspace_id = ?', [
+      workspaceId,
+    ]);
 
     await db.runAsync(
       'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE workspace_id = ?)',
@@ -2126,6 +2122,7 @@ export async function addKhataEntry(input: {
   direction: KhataDirection;
   amountRupees: number;
   paymentMode?: PaymentMode;
+  accountId?: number | null;
   note?: string;
   date?: string;
 }): Promise<void> {
@@ -2151,7 +2148,12 @@ export async function addKhataEntry(input: {
       [deltaPaise, input.personId]
     );
 
-    const accountId = await resolveDefaultAccountId(db, input.workspaceId, mode);
+    const accountId = await resolveDefaultAccountId(
+      db,
+      input.workspaceId,
+      mode,
+      input.accountId
+    );
     const kind = khataDirectionToEntryKind(input.direction);
     const postings = buildJournalPostings({
       kind,
@@ -2352,6 +2354,14 @@ export async function recordSplitExpense(input: {
       const personId = parseInt(alloc.participantId.replace('person:', ''), 10);
       if (!Number.isFinite(personId)) continue;
 
+      const ownedPerson = await db.getFirstAsync<{ id: number }>(
+        'SELECT id FROM khata_people WHERE id = ? AND workspace_id = ?',
+        [personId, input.workspaceId]
+      );
+      if (!ownedPerson) {
+        throw new Error('Split participant must belong to the active workspace.');
+      }
+
       await db.runAsync(
         "INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at, split_expense_id) VALUES (?, ?, 'you_gave', ?, ?, ?, ?, ?, ?)",
         [
@@ -2494,6 +2504,7 @@ export async function addBusinessPartyEntry(input: {
   direction: BusinessEntryDirection;
   amountRupees: number;
   paymentMode?: PaymentMode;
+  accountId?: number | null;
   note?: string;
   date?: string;
 }): Promise<void> {
@@ -2523,7 +2534,12 @@ export async function addBusinessPartyEntry(input: {
 
     // Cash/bank movement only occurs on actual payment/collection, not on credit udhaar/purchase.
     if (input.direction === 'receive_payment' || input.direction === 'pay_supplier') {
-      const accountId = await resolveDefaultAccountId(db, input.workspaceId, mode);
+      const accountId = await resolveDefaultAccountId(
+      db,
+      input.workspaceId,
+      mode,
+      input.accountId
+    );
       const kind: EntryKind =
         input.direction === 'receive_payment' ? 'loan_repayment_received' : 'loan_repayment_paid';
       const postings = buildJournalPostings({ kind, amountPaise, accountId });

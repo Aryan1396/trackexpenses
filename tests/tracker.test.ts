@@ -668,7 +668,7 @@ test('CSV import reconciliation skips duplicates and computes receivable/payable
   assert.equal(report.totalRows, 3);
   assert.equal(report.duplicateCount, 1);
   assert.equal(report.newCount, 2);
-  assert.equal(report.totalReceivablePaise, 550_000);
+  assert.equal(report.totalReceivablePaise, 300_000);
   assert.equal(report.totalPayablePaise, 120_000);
 });
 

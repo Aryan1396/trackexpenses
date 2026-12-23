@@ -343,3 +343,47 @@ test('Regression v1.0.4: Self-transfer journal never creates expense, preserves 
   assert.equal(decrypted.settings.gestureEnabled, false);
 });
 
+test('Regression v1.0.4b: CSV handles quoted commas, in-batch duplicates, accurate preview totals, and rejects invalid amounts', async () => {
+  const { parseAndReconcilePartiesCsv, parseStrictRupees } = await import(
+    '../src/domain/importReconcile.ts'
+  );
+
+  assert.equal(parseStrictRupees('12.3.4'), null);
+  assert.equal(parseStrictRupees('500.25'), 500.25);
+
+  const existing = [
+    {
+      id: 1,
+      workspaceId: 2,
+      name: 'Existing Co',
+      phone: '',
+      address: '',
+      partyType: 'customer' as const,
+      netBalancePaise: 50_000,
+      createdAt: '2026-12-01',
+    },
+  ];
+
+  const csv = [
+    'Party,Type,Phone,Direction,Amount',
+    '"Patel, Sons",customer,,Receivable,500',
+    'Existing Co,customer,,Receivable,500',
+    'Rahul,customer,,Receivable,500',
+    'Rahul,customer,,Receivable,500',
+    'BadAmt,supplier,,Payable,12.3.4',
+    'ValidSupplier,supplier,,Payable,200',
+  ].join('\n');
+
+  const report = parseAndReconcilePartiesCsv(csv, existing);
+  // BUG-24: Quoted comma name preserved
+  assert.equal(report.rows[0].name, 'Patel, Sons');
+  assert.equal(report.rows[0].netBalancePaise, 50_000);
+  // BUG-25 & BUG-26: Existing duplicate + second Rahul skipped; preview totals exclude skipped duplicates!
+  assert.equal(report.newCount, 3); // Patel Sons (500), Rahul (500), ValidSupplier (-200)
+  assert.equal(report.duplicateCount, 2); // Existing Co + 2nd Rahul
+  assert.equal(report.invalidCount, 1); // 12.3.4 rejected (BUG-28)
+  assert.equal(report.totalReceivablePaise, 100_000); // ₹500 + ₹500 = ₹1,000 (not ₹2,000)
+  assert.equal(report.totalPayablePaise, 20_000); // ₹200
+});
+
+

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import * as DocumentPicker from 'expo-document-picker';
 import {
   Modal,
   Pressable,
@@ -12,7 +13,7 @@ import { AuditLogEntry, BusinessParty, BusinessStaffMember } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatPaise } from '../domain/money';
-import { parseAndReconcilePartiesCsv, ParsedPartyImportRow } from '../domain/importReconcile';
+import { parseAndReconcilePartiesCsv, parseStrictRupees, ParsedPartyImportRow } from '../domain/importReconcile';
 import { StaffRole } from '../domain/staffRoles';
 import { formatTime } from '../utils/format';
 
@@ -57,6 +58,7 @@ export function BusinessToolsScreen({
   const [rowAmount, setRowAmount] = useState('');
   const [rowType, setRowType] = useState<'customer' | 'supplier'>('customer');
   const [rowDirection, setRowDirection] = useState<'Receivable' | 'Payable'>('Receivable');
+  const [rowError, setRowError] = useState('');
 
   const preview = useMemo(() => {
     if (!csvText.trim()) return null;
@@ -140,18 +142,43 @@ export function BusinessToolsScreen({
           <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
             Import &amp; Reconcile CSV
           </Text>
-          <Pressable
-            onPress={() => {
-              setImportStatus('');
-              setCsvText(
-                'Party,Type,Phone,Direction,Amount\nRahul Patel,customer,9876543210,Receivable,2500\nMehta Wholesalers,supplier,9898012345,Payable,1200'
-              );
-            }}
-          >
-            <Text style={[styles.backText, { color: theme.mainComp }]}>
-              Load Sample
-            </Text>
-          </Pressable>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <Pressable
+              onPress={async () => {
+                try {
+                  const res = await DocumentPicker.getDocumentAsync({
+                    type: ['text/csv', 'text/comma-separated-values', 'text/plain', '*/*'],
+                    copyToCacheDirectory: true,
+                  });
+                  if (!res.canceled && res.assets?.[0]?.uri) {
+                    const text = await fetch(res.assets[0].uri).then((r) => r.text());
+                    setCsvText(text);
+                    setImportStatus('');
+                    setRowError('');
+                  }
+                } catch {
+                  setRowError('Could not read the selected CSV file.');
+                }
+              }}
+            >
+              <Text style={[styles.backText, { color: theme.mainComp }]}>
+                Choose File
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setImportStatus('');
+                setRowError('');
+                setCsvText(
+                  'Party,Type,Phone,Direction,Amount\nRahul Patel,customer,9876543210,Receivable,2500\nMehta Wholesalers,supplier,9898012345,Payable,1200'
+                );
+              }}
+            >
+              <Text style={[styles.backText, { color: theme.mainComp }]}>
+                Load Sample
+              </Text>
+            </Pressable>
+          </View>
         </View>
         <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
           Add party rows below or paste CSV (`Party,Type,Phone,Direction,Amount`) from Khatabook, OkCredit, or Tracker exports.
@@ -199,10 +226,19 @@ export function BusinessToolsScreen({
           <Pressable
             onPress={() => {
               const name = rowPartyName.trim();
-              const amt = parseFloat(rowAmount) || 0;
-              if (!name || amt <= 0) return;
+              const amt = parseStrictRupees(rowAmount);
+              if (!name) {
+                setRowError('Please enter a party name before adding.');
+                return;
+              }
+              if (amt === null || amt <= 0) {
+                setRowError('Please enter a valid positive amount (e.g. 500 or 500.50).');
+                return;
+              }
+              setRowError('');
+              const escapedName = /[",\n]/.test(name) ? `"${name.replace(/"/g, '""')}"` : name;
               const header = 'Party,Type,Phone,Direction,Amount';
-              const line = `${name},${rowType},,${rowDirection},${amt}`;
+              const line = `${escapedName},${rowType},,${rowDirection},${amt}`;
               setCsvText((prev) => {
                 const trimmed = prev.trim();
                 if (!trimmed) return `${header}\n${line}`;
@@ -217,6 +253,9 @@ export function BusinessToolsScreen({
             <Text style={[styles.roleText, { color: theme.mainCompText }]}>+ Add Row</Text>
           </Pressable>
         </View>
+        {rowError ? (
+          <Text style={[styles.itemSub, { color: theme.expense }]}>{rowError}</Text>
+        ) : null}
         <TextInput
           value={csvText}
           onChangeText={(t) => {
@@ -240,9 +279,16 @@ export function BusinessToolsScreen({
         {preview && (
           <View style={{ gap: 6 }}>
             <Text style={[styles.itemSub, { color: theme.textPrimary }]}>
-              Preview: {preview.newCount} new • {preview.duplicateCount} duplicate(s) skipped •
-              Receivable {formatPaise(preview.totalReceivablePaise, currency)}
+              Preview: {preview.newCount} new • {preview.duplicateCount} duplicate(s) skipped •{' '}
+              Receivable {formatPaise(preview.totalReceivablePaise, currency)} • Payable{' '}
+              {formatPaise(preview.totalPayablePaise, currency)}
             </Text>
+            {preview.invalidCount > 0 && (
+              <Text style={[styles.itemSub, { color: theme.expense }]}>
+                {preview.invalidCount} invalid row(s) skipped:{' '}
+                {preview.invalidRows.map((r) => `Line ${r.line} (${r.reason})`).join('; ')}
+              </Text>
+            )}
             {preview.newCount > 0 && (
               <Pressable
                 onPress={async () => {
@@ -253,7 +299,8 @@ export function BusinessToolsScreen({
                 style={[styles.primaryBtn, { backgroundColor: theme.mainComp }]}
               >
                 <Text style={[styles.primaryBtnText, { color: theme.mainCompText }]}>
-                  Confirm &amp; Import {preview.newCount} Parties
+                  Confirm &amp; Import {preview.newCount}{' '}
+                  {preview.newCount === 1 ? 'Party' : 'Parties'}
                 </Text>
               </Pressable>
             )}
