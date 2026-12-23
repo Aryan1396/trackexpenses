@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Account, Category, PendingTransaction, Workspace } from '../types';
+import { Account, Category, PendingTransaction, Transaction, Workspace } from '../types';
 import { EntryKind } from '../domain/accounting';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
@@ -14,6 +14,7 @@ interface PendingScreenProps {
   workspaces?: Workspace[];
   accounts?: Account[];
   allAccounts?: Account[];
+  recentExpenses?: Transaction[];
   activeWorkspaceId?: number;
   pendingTransactions: PendingTransaction[];
   onApprovePending: (
@@ -39,6 +40,7 @@ export function PendingScreen({
   workspaces = [],
   accounts = [],
   allAccounts,
+  recentExpenses = [],
   activeWorkspaceId = 1,
   pendingTransactions,
   onApprovePending,
@@ -264,6 +266,36 @@ export function PendingScreen({
                   const pool = allAccounts && allAccounts.length > 0 ? allAccounts : accounts;
                   const wsAccounts = pool.filter((a) => a.workspaceId === selWs);
                   const selectedKind = kinds[p.id] ?? 'expense';
+                  if (selectedKind === 'refund' && recentExpenses.length > 0) {
+                    return (
+                      <View style={{ gap: 6 }}>
+                        <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                          Link to original purchase (optional):
+                        </Text>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                          {recentExpenses.slice(0, 8).map((exp) => (
+                            <Pressable
+                              key={`ref-orig-${p.id}-${exp.id}`}
+                              onPress={() => {
+                                setRemarks((prev) => ({
+                                  ...prev,
+                                  [p.id]: `Refund: ${exp.note || 'Purchase'}`,
+                                }));
+                              }}
+                              style={[
+                                styles.miniChip,
+                                { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                              ]}
+                            >
+                              <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
+                                {exp.note || 'Expense'} ({formatCurrency(exp.amount, currency)})
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </ScrollView>
+                      </View>
+                    );
+                  }
                   if (selectedKind !== 'self_transfer') {
                     return (
                       <Pressable

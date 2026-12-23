@@ -10,7 +10,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Category, EntryType, PaymentMode, Transaction } from '../types';
+import { Account, Category, EntryType, PaymentMode, Transaction } from '../types';
+import { EntryKind } from '../domain/accounting';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatTime } from '../utils/format';
@@ -19,6 +20,7 @@ import { sanitizeAmountInput } from '../utils/format';
 interface EditRemarkModalProps {
   transaction: Transaction | null;
   categories: Category[];
+  accounts?: Account[];
   theme: ThemePalette;
   currency: string;
   onClose: () => void;
@@ -27,8 +29,10 @@ interface EditRemarkModalProps {
     data: {
       amount: number;
       type: EntryType;
+      entryKind?: EntryKind;
       categoryId: number;
       paymentMode: PaymentMode;
+      accountId?: number | null;
       note: string;
     }
   ) => Promise<void>;
@@ -38,6 +42,7 @@ interface EditRemarkModalProps {
 export function EditRemarkModal({
   transaction,
   categories,
+  accounts = [],
   theme,
   currency,
   onClose,
@@ -47,6 +52,7 @@ export function EditRemarkModal({
   const [amountText, setAmountText] = useState('');
   const [entryType, setEntryType] = useState<EntryType>('expense');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
   const [categoryId, setCategoryId] = useState<number>(1);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -56,6 +62,7 @@ export function EditRemarkModal({
       setAmountText(String(transaction.amount));
       setEntryType(transaction.type);
       setPaymentMode(transaction.paymentMode);
+      setSelectedAccountId(transaction.accountId ?? null);
       setCategoryId(transaction.categoryId);
       setNote(transaction.note || '');
       setError('');
@@ -64,20 +71,46 @@ export function EditRemarkModal({
 
   if (!transaction) return null;
 
+  const isSplit = Boolean(transaction.splitExpenseId);
+  const isRefund = transaction.entryKind === 'refund';
+
+  const pickAccountForMode = (mode: PaymentMode) => {
+    if (accounts.length === 0) return null;
+    if (mode === 'Cash') return (accounts.find((a) => a.kind === 'cash') ?? accounts[0]).id;
+    if (mode === 'Card') {
+      return (
+        accounts.find((a) => a.kind === 'credit_card') ??
+        accounts.find((a) => a.kind !== 'cash') ??
+        accounts[0]
+      ).id;
+    }
+    return (
+      accounts.find((a) => a.kind === 'bank') ??
+      accounts.find((a) => a.kind !== 'cash') ??
+      accounts[0]
+    ).id;
+  };
+
   const handleSave = async () => {
     const amt = parseFloat(amountText) || 0;
     if (amt <= 0) {
       setError('Enter an amount greater than 0.');
       return;
     }
-    await onSave(transaction.id, {
-      amount: amt,
-      type: entryType,
-      categoryId,
-      paymentMode,
-      note,
-    });
-    onClose();
+    try {
+      await onSave(transaction.id, {
+        amount: amt,
+        type: entryType,
+        entryKind: isRefund && entryType === transaction.type ? 'refund' : entryType,
+        categoryId,
+        paymentMode,
+        accountId: selectedAccountId,
+        note,
+      });
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || 'Could not update transaction.');
+    }
   };
 
   return (
@@ -110,6 +143,31 @@ export function EditRemarkModal({
             </Pressable>
           </View>
 
+          {isSplit && (
+            <View
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, marginBottom: 10 },
+              ]}
+            >
+              <Text style={[styles.meta, { color: theme.textSecondary }]}>
+                Linked to a Khata Split Expense — amount is locked to keep friend balances consistent. Delete and re-split in Khata to resize shares.
+              </Text>
+            </View>
+          )}
+          {isRefund && (
+            <View
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, marginBottom: 10 },
+              ]}
+            >
+              <Text style={[styles.meta, { color: theme.income }]}>
+                Refund entry (reduces category expenditure, not counted as income).
+              </Text>
+            </View>
+          )}
+
           {/* Type Switcher */}
           <View style={[styles.typeRow, { backgroundColor: theme.bgSubtle }]}>
             {(['expense', 'income'] as EntryType[]).map((t) => {
@@ -117,6 +175,7 @@ export function EditRemarkModal({
               return (
                 <Pressable
                   key={t}
+                  disabled={isSplit}
                   onPress={() => setEntryType(t)}
                   style={[
                     styles.typeBtn,
@@ -129,7 +188,7 @@ export function EditRemarkModal({
                       { color: active ? theme.mainCompText : theme.textSecondary },
                     ]}
                   >
-                    {t === 'expense' ? 'Expense' : 'Income'}
+                    {t === 'expense' ? 'Expense' : isRefund ? 'Refund' : 'Income'}
                   </Text>
                 </Pressable>
               );
@@ -139,10 +198,11 @@ export function EditRemarkModal({
           {/* Amount */}
           <View style={styles.field}>
             <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Amount ({currency})
+              Amount ({currency}){isSplit ? ' (Locked)' : ''}
             </Text>
             <TextInput
               value={amountText}
+              editable={!isSplit}
               onChangeText={(txt) => {
                 setError('');
                 setAmountText(sanitizeAmountInput(txt));
@@ -155,7 +215,7 @@ export function EditRemarkModal({
                 {
                   backgroundColor: theme.bgSubtle,
                   borderColor: theme.border,
-                  color: theme.textPrimary,
+                  color: isSplit ? theme.textSecondary : theme.textPrimary,
                 },
               ]}
             />
@@ -172,7 +232,10 @@ export function EditRemarkModal({
                 return (
                   <Pressable
                     key={m}
-                    onPress={() => setPaymentMode(m)}
+                    onPress={() => {
+                      setPaymentMode(m);
+                      setSelectedAccountId(pickAccountForMode(m));
+                    }}
                     style={[
                       styles.modeChip,
                       {
@@ -194,6 +257,50 @@ export function EditRemarkModal({
               })}
             </View>
           </View>
+
+          {accounts.length > 0 && (
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: theme.textSecondary }]}>
+                Account
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.catRow}
+              >
+                {accounts.map((acc) => {
+                  const active = selectedAccountId === acc.id;
+                  return (
+                    <Pressable
+                      key={`edit-acc-${acc.id}`}
+                      onPress={() => {
+                        setSelectedAccountId(acc.id);
+                        if (acc.kind === 'cash') setPaymentMode('Cash');
+                        else if (acc.kind === 'credit_card') setPaymentMode('Card');
+                        else setPaymentMode('UPI');
+                      }}
+                      style={[
+                        styles.catChip,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.catText,
+                          { color: active ? theme.mainCompText : theme.textPrimary },
+                        ]}
+                      >
+                        {acc.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
 
           {/* Remark */}
           <View style={styles.field}>

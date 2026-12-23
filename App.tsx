@@ -799,6 +799,7 @@ function TackerAppContent() {
                 workspaces={workspaces}
                 accounts={accounts}
                 allAccounts={allAccounts}
+                recentExpenses={transactions.filter((t) => t.type === 'expense' && t.entryKind !== 'refund').slice(0, 10)}
                 activeWorkspaceId={settings.activeWorkspaceId ?? 1}
                 pendingTransactions={pendingTransactions}
                 onApprovePending={async (pendingId, categoryId, remark, options) => {
@@ -1133,6 +1134,7 @@ function TackerAppContent() {
       <EditRemarkModal
         transaction={editingTxn}
         categories={categories}
+        accounts={accounts}
         theme={theme}
         currency={settings.currency}
         onClose={() => setEditingTxn(null)}

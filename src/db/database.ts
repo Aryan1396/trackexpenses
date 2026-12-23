@@ -741,6 +741,7 @@ export async function updateTransaction(
   data: {
     amount: number;
     type: EntryType;
+    entryKind?: EntryKind;
     categoryId: number;
     paymentMode: PaymentMode;
     accountId?: number | null;
@@ -750,22 +751,53 @@ export async function updateTransaction(
   const db = await getDb();
   const amountPaise = toPaise(data.amount);
   const cleanAmount = fromPaise(amountPaise);
-  const kind: EntryKind = data.type === 'income' ? 'income' : 'expense';
   const now = new Date().toISOString();
 
   await db.withTransactionAsync(async () => {
     const existing = await db.getFirstAsync<{
       workspace_id: number | null;
       account_id: number | null;
+      amount_paise: number;
+      type: EntryType;
+      entry_kind: EntryKind | null;
+      payment_mode: PaymentMode;
+      split_expense_id: number | null;
       date: string;
       created_at: string;
-    }>('SELECT workspace_id, account_id, date, created_at FROM transactions WHERE id = ?', [id]);
+    }>(
+      'SELECT workspace_id, account_id, amount_paise, type, entry_kind, payment_mode, split_expense_id, date, created_at FROM transactions WHERE id = ?',
+      [id]
+    );
     if (!existing) return;
+
+    if (existing.split_expense_id && existing.amount_paise !== amountPaise) {
+      throw new Error(
+        'Split expenses cannot be resized in quick edit; delete and re-split in Khata to keep participant shares balanced.'
+      );
+    }
+
+    const kind: EntryKind =
+      data.entryKind ??
+      (existing.entry_kind === 'refund' && data.type === existing.type
+        ? 'refund'
+        : data.type === 'income'
+        ? 'income'
+        : 'expense');
 
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = existing.workspace_id ?? defaults.workspaceId;
-    const preservedAccountId = data.accountId !== undefined ? data.accountId : existing.account_id;
-    const accountId = await resolveDefaultAccountId(db, workspaceId, data.paymentMode, preservedAccountId);
+    const targetAccountHint =
+      data.accountId !== undefined
+        ? data.accountId
+        : data.paymentMode !== existing.payment_mode
+        ? undefined
+        : existing.account_id;
+    const accountId = await resolveDefaultAccountId(
+      db,
+      workspaceId,
+      data.paymentMode,
+      targetAccountHint
+    );
 
     await db.runAsync(
       'UPDATE transactions SET amount = ?, amount_paise = ?, type = ?, entry_kind = ?, account_id = ?, category_id = ?, payment_mode = ?, note = ? WHERE id = ?',

@@ -209,18 +209,20 @@ export function HomeScreen({
     };
   }, [period, transactions, monthlyBudget, customStart, customEnd]);
 
-  const totalExpense = useMemo(
-    () =>
-      filteredTxns
-        .filter((t) => t.type === 'expense')
-        .reduce((s, t) => s + t.amount, 0),
-    [filteredTxns]
-  );
+  const totalExpense = useMemo(() => {
+    const gross = filteredTxns
+      .filter((t) => t.type === 'expense')
+      .reduce((s, t) => s + t.amount, 0);
+    const refunds = filteredTxns
+      .filter((t) => t.entryKind === 'refund')
+      .reduce((s, t) => s + t.amount, 0);
+    return Math.max(0, gross - refunds);
+  }, [filteredTxns]);
 
   const totalIncome = useMemo(
     () =>
       filteredTxns
-        .filter((t) => t.type === 'income')
+        .filter((t) => t.type === 'income' && t.entryKind !== 'refund')
         .reduce((s, t) => s + t.amount, 0),
     [filteredTxns]
   );
@@ -241,6 +243,11 @@ export function HomeScreen({
       .filter((t) => t.type === 'expense')
       .forEach((t) => {
         totals.set(t.categoryId, (totals.get(t.categoryId) ?? 0) + t.amount);
+      });
+    filteredTxns
+      .filter((t) => t.entryKind === 'refund')
+      .forEach((t) => {
+        totals.set(t.categoryId, Math.max(0, (totals.get(t.categoryId) ?? 0) - t.amount));
       });
     return categories
       .map((c) => ({ ...c, spent: totals.get(c.id) ?? 0 }))

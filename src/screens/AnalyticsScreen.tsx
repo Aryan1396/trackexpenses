@@ -33,6 +33,12 @@ export function AnalyticsScreen({
         spentMap.set(t.categoryId, (spentMap.get(t.categoryId) ?? 0) + t.amount);
         countMap.set(t.categoryId, (countMap.get(t.categoryId) ?? 0) + 1);
       });
+    transactions
+      .filter((t) => t.entryKind === 'refund')
+      .forEach((t) => {
+        total = Math.max(0, total - t.amount);
+        spentMap.set(t.categoryId, Math.max(0, (spentMap.get(t.categoryId) ?? 0) - t.amount));
+      });
 
     const stats = categories.map((c) => ({
       ...c,

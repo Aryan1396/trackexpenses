@@ -143,10 +143,13 @@ export function GestureGateScreen({
     async (enableShake = doubleShakeOn) => {
       if (completedRef.current) return;
       completedRef.current = true;
-      const parsedBudget = Math.round((parseFloat(budgetText) || 0) * 100) / 100;
+      const parsedBudget =
+        workspaceMode === 'business'
+          ? 0
+          : Math.round((parseFloat(budgetText) || 0) * 100) / 100;
       await onComplete({
         userName: userName.trim(),
-        monthlyBudget: workspaceMode === 'business' ? parsedBudget : parsedBudget,
+        monthlyBudget: parsedBudget,
         gestureType: enableShake ? 'shake' : 'double_tap',
         workspaceMode,
       });
@@ -426,7 +429,9 @@ export function GestureGateScreen({
                 NEW ACCOUNT
               </Text>
               <Text style={[styles.title, { color: theme.textPrimary }]}>
-                Set your name &amp; monthly budget.
+                {workspaceMode === 'business'
+                  ? 'Set your name & workspace.'
+                  : 'Set your name & monthly budget.'}
               </Text>
               <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
                 {driveUser
