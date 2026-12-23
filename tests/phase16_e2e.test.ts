@@ -386,4 +386,31 @@ test('Regression v1.0.4b: CSV handles quoted commas, in-batch duplicates, accura
   assert.equal(report.totalPayablePaise, 20_000); // ₹200
 });
 
+test('Regression QA#4: CSV rejects unquoted 1,200, unsupported direction Due, unsupported party type, -500, and 1O0', async () => {
+  const { parseAndReconcilePartiesCsv, parseStrictRupees } = await import(
+    '../src/domain/importReconcile.ts'
+  );
+
+  // BUG-35 & BUG-36: negative and non-numeric strings rejected strictly
+  assert.equal(parseStrictRupees('-500'), -500); // parser returns -500, which < 0 or UI rejects <= 0
+  assert.equal(parseStrictRupees('1O0'), null);
+
+  const csv = [
+    'Party,Type,Phone,Direction,Amount',
+    'Ramesh,customer,,Receivable,1,200', // BUG-33: extra column from unquoted comma
+    'Suresh,customer,,Due,500', // BUG-34: unsupported direction
+    'Mahesh,vendor,,Receivable,400', // UI-31: unsupported party type
+    'Ganesh,customer,,Receivable,-500', // BUG-35: negative amount
+    'Karan,customer,,Receivable,1O0', // BUG-36: letter O
+    'ValidOne,supplier,,Payable,750',
+  ].join('\n');
+
+  const report = parseAndReconcilePartiesCsv(csv, []);
+  assert.equal(report.newCount, 1);
+  assert.equal(report.invalidCount, 5);
+  assert.equal(report.rows[0].name, 'ValidOne');
+  assert.equal(report.totalPayablePaise, 75_000);
+});
+
+
 

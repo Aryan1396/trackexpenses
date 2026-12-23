@@ -196,7 +196,10 @@ export function BusinessToolsScreen({
           />
           <TextInput
             value={rowAmount}
-            onChangeText={(t) => setRowAmount(t.replace(/[^0-9.]/g, ''))}
+            onChangeText={(t) => {
+              setRowAmount(t);
+              setRowError('');
+            }}
             keyboardType="numeric"
             placeholder="Amount"
             placeholderTextColor={theme.textSecondary}

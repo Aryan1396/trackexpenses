@@ -91,7 +91,7 @@ export function SettingsScreen({
     setDialog({
       visible: true,
       title: 'Clear Workspace Transactions?',
-      message: 'This deletes all transactions and split expenses in your current workspace only. Other workspaces are not affected.',
+      message: 'Deletes all transactions, self-transfers, and split expenses in the current workspace. Standalone Personal Khata and Business ledger records are preserved.',
       icon: 'trash-outline',
       tone: 'danger',
       cancelLabel: 'Cancel',
@@ -421,7 +421,7 @@ export function SettingsScreen({
           ]}
         >
           <Text style={[styles.dangerText, { color: theme.expense }]}>
-            Clear All Transactions
+            Clear Workspace Transactions
           </Text>
         </Pressable>
 

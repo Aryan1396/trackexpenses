@@ -143,9 +143,10 @@ export function GestureGateScreen({
     async (enableShake = doubleShakeOn) => {
       if (completedRef.current) return;
       completedRef.current = true;
+      const parsedBudget = Math.round((parseFloat(budgetText) || 0) * 100) / 100;
       await onComplete({
         userName: userName.trim(),
-        monthlyBudget: parseInt(budgetText, 10) || 0,
+        monthlyBudget: workspaceMode === 'business' ? parsedBudget : parsedBudget,
         gestureType: enableShake ? 'shake' : 'double_tap',
         workspaceMode,
       });
@@ -542,7 +543,10 @@ export function GestureGateScreen({
               <Pressable
                 onPress={async () => {
                   const trimmedName = userName.trim();
-                  const parsedBudget = parseInt(budgetText, 10);
+                  const rawBudget = budgetText.trim();
+                  const parsedBudget = rawBudget
+                    ? Math.round(parseFloat(rawBudget) * 100) / 100
+                    : 0;
                   if (!trimmedName) {
                     setDialog({
                       visible: true,
@@ -553,7 +557,7 @@ export function GestureGateScreen({
                     });
                     return;
                   }
-                  if (!parsedBudget || parsedBudget <= 0) {
+                  if (workspaceMode !== 'business' && (!Number.isFinite(parsedBudget) || parsedBudget <= 0)) {
                     setDialog({
                       visible: true,
                       title: 'Valid Budget Required',
@@ -566,7 +570,7 @@ export function GestureGateScreen({
                   if (onSaveProfile) {
                     await onSaveProfile({
                       userName: trimmedName,
-                      monthlyBudget: parsedBudget,
+                      monthlyBudget: Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : 0,
                       gestureType: doubleShakeOn ? 'shake' : 'double_tap',
                       workspaceMode,
                     });

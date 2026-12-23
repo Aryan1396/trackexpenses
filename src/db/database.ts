@@ -935,18 +935,35 @@ export async function clearAllTransactions(workspaceId: number): Promise<void> {
           // Ignore malformed payload
         }
       }
+      await db.runAsync(
+        'DELETE FROM khata_entries WHERE workspace_id = ? AND split_expense_id IS NOT NULL',
+        [workspaceId]
+      );
       await db.runAsync('DELETE FROM split_expenses WHERE workspace_id = ?', [workspaceId]);
+      const people = await db.getAllAsync<{ id: number }>(
+        'SELECT id FROM khata_people WHERE workspace_id = ?',
+        [workspaceId]
+      );
+      for (const p of people) {
+        const agg = await db.getFirstAsync<{ net: number | null }>(
+          "SELECT SUM(CASE WHEN direction IN ('you_gave', 'you_repaid') THEN amount_paise ELSE -amount_paise END) as net FROM khata_entries WHERE person_id = ?",
+          [p.id]
+        );
+        await db.runAsync('UPDATE khata_people SET net_balance_paise = ? WHERE id = ?', [
+          agg?.net ?? 0,
+          p.id,
+        ]);
+      }
     }
-    await db.runAsync('DELETE FROM khata_entries WHERE workspace_id = ?', [workspaceId]);
-    await db.runAsync('UPDATE khata_people SET net_balance_paise = 0 WHERE workspace_id = ?', [
-      workspaceId,
-    ]);
 
     await db.runAsync(
-      'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE workspace_id = ?)',
+      "DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE workspace_id = ? AND (transaction_id IS NOT NULL OR entry_kind = 'self_transfer'))",
       [workspaceId]
     );
-    await db.runAsync('DELETE FROM ledger_entries WHERE workspace_id = ?', [workspaceId]);
+    await db.runAsync(
+      "DELETE FROM ledger_entries WHERE workspace_id = ? AND (transaction_id IS NOT NULL OR entry_kind = 'self_transfer')",
+      [workspaceId]
+    );
     await db.runAsync('DELETE FROM transactions WHERE workspace_id = ?', [workspaceId]);
     await recalculateAllAccountBalances(db);
   });
@@ -1618,8 +1635,8 @@ export async function restoreBackupSnapshot(
         'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           s.themeMode || 'light',
-          s.userName || 'Aryan',
-          s.monthlyBudget || 30000,
+          s.userName ?? '',
+          s.monthlyBudget ?? 0,
           s.currency || '₹',
           s.gestureEnabled === false ? 0 : 1,
           s.gestureType || 'shake',
@@ -2137,6 +2154,14 @@ export async function addKhataEntry(input: {
   const note = (input.note ?? '').trim();
 
   await db.withTransactionAsync(async () => {
+    const ownedPerson = await db.getFirstAsync<{ id: number }>(
+      'SELECT id FROM khata_people WHERE id = ? AND workspace_id = ?',
+      [input.personId, input.workspaceId]
+    );
+    if (!ownedPerson) {
+      throw new Error('Khata person must belong to the active workspace.');
+    }
+
     const entryRes = await db.runAsync(
       'INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [input.workspaceId, input.personId, input.direction, amountPaise, mode, note, dateStr, now]
@@ -2517,6 +2542,14 @@ export async function addBusinessPartyEntry(input: {
   const note = (input.note ?? '').trim();
 
   await db.withTransactionAsync(async () => {
+    const ownedParty = await db.getFirstAsync<{ id: number }>(
+      'SELECT id FROM business_parties WHERE id = ? AND workspace_id = ?',
+      [input.partyId, input.workspaceId]
+    );
+    if (!ownedParty) {
+      throw new Error('Business party must belong to the active workspace.');
+    }
+
     const res = await db.runAsync(
       'INSERT INTO business_party_entries (workspace_id, party_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [input.workspaceId, input.partyId, input.direction, amountPaise, mode, note, dateStr, now]

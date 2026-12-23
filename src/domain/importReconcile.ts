@@ -77,17 +77,54 @@ export function parseAndReconcilePartiesCsv(
   for (let idx = 0; idx < lines.length; idx += 1) {
     const cols = splitCsvLine(lines[idx]);
     if (idx === 0 && cols[0]?.toLowerCase() === 'party') continue;
+    if (cols.length > 5) {
+      invalidRows.push({
+        line: idx + 1,
+        raw: lines[idx],
+        reason: 'Extra comma in row (wrap names or numbers with commas in quotes)',
+      });
+      continue;
+    }
     const name = (cols[0] ?? '').trim();
     if (!name) {
       invalidRows.push({ line: idx + 1, raw: lines[idx], reason: 'Missing party name' });
       continue;
     }
 
-    const rawType = (cols[1] ?? 'customer').toLowerCase();
+    const rawType = (cols[1] ?? '').trim().toLowerCase();
+    if (rawType !== '' && rawType !== 'customer' && rawType !== 'supplier' && rawType !== 'both') {
+      invalidRows.push({
+        line: idx + 1,
+        raw: lines[idx],
+        reason: `Unsupported party type "${cols[1]}"`,
+      });
+      continue;
+    }
     const partyType: BusinessPartyType =
       rawType === 'supplier' ? 'supplier' : rawType === 'both' ? 'both' : 'customer';
     const phone = (cols[2] ?? '').trim();
-    const rawDir = (cols[3] ?? 'receivable').toLowerCase();
+    const rawDir = (cols[3] ?? '').trim().toLowerCase();
+    const isReceivable =
+      rawDir === 'receivable' ||
+      rawDir === 'receive' ||
+      rawDir === 'credit' ||
+      rawDir === 'udhaar' ||
+      rawDir === 'you will receive';
+    const isPayable =
+      rawDir === 'payable' ||
+      rawDir === 'pay' ||
+      rawDir === 'debit' ||
+      rawDir === 'you will pay';
+    const isSettled = rawDir === 'settled' || rawDir === '0';
+    if (!isReceivable && !isPayable && !isSettled) {
+      invalidRows.push({
+        line: idx + 1,
+        raw: lines[idx],
+        reason: `Unsupported direction "${cols[3] ?? ''}" (use Receivable or Payable)`,
+      });
+      continue;
+    }
+
     const amtRupees = parseStrictRupees(cols[4] ?? '');
     if (amtRupees === null || amtRupees < 0) {
       invalidRows.push({
@@ -99,8 +136,7 @@ export function parseAndReconcilePartiesCsv(
     }
 
     const absPaise = Math.round(Math.abs(amtRupees) * 100);
-    const netBalancePaise =
-      rawDir.includes('pay') ? -absPaise : rawDir.includes('settle') ? 0 : absPaise;
+    const netBalancePaise = isPayable ? -absPaise : isSettled ? 0 : absPaise;
 
     const batchKey = `${name.toLowerCase()}::${phone}`;
     const match = existingByNamePhone.get(batchKey);
