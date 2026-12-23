@@ -315,6 +315,9 @@ export async function initDatabase(): Promise<void> {
     await db.execAsync("ALTER TABLE settings ADD COLUMN language TEXT NOT NULL DEFAULT 'en';");
   } catch {}
   try {
+    await db.execAsync('ALTER TABLE transactions ADD COLUMN refund_of_transaction_id INTEGER;');
+  } catch {}
+  try {
     await db.execAsync("ALTER TABLE settings ADD COLUMN app_pin_hash TEXT NOT NULL DEFAULT '';");
   } catch {}
   try {
@@ -642,6 +645,7 @@ export async function getTransactions(workspaceId?: number): Promise<Transaction
     date: string;
     created_at: string;
     split_expense_id?: number | null;
+    refund_of_transaction_id?: number | null;
   }>(
     typeof workspaceId === 'number'
       ? 'SELECT * FROM transactions WHERE workspace_id = ? ORDER BY date DESC, id DESC'
@@ -665,6 +669,7 @@ export async function getTransactions(workspaceId?: number): Promise<Transaction
       date: r.date,
       createdAt: r.created_at,
       splitExpenseId: r.split_expense_id ?? null,
+      refundOfTransactionId: r.refund_of_transaction_id ?? null,
     };
   });
 }
@@ -815,6 +820,10 @@ export async function updateTransaction(
     );
 
     await db.runAsync(
+      'UPDATE transactions SET refund_of_transaction_id = NULL WHERE refund_of_transaction_id = ?',
+      [id]
+    );
+    await db.runAsync(
       'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE transaction_id = ?)',
       [id]
     );
@@ -830,10 +839,36 @@ export async function updateTransaction(
       date: existing.date,
       createdAt: existing.created_at || now,
     });
+    if (existing.split_expense_id) {
+      await db.runAsync('UPDATE split_expenses SET payment_mode = ? WHERE id = ?', [
+        data.paymentMode,
+        existing.split_expense_id,
+      ]);
+      await db.runAsync('UPDATE khata_entries SET payment_mode = ? WHERE split_expense_id = ?', [
+        data.paymentMode,
+        existing.split_expense_id,
+      ]);
+      await db.runAsync(
+        'UPDATE ledger_postings SET account_id = ? WHERE account_id IS NOT NULL AND entry_id IN (SELECT id FROM ledger_entries WHERE transaction_id = ?)',
+        [accountId, -existing.split_expense_id]
+      );
+    }
     await recalculateAllAccountBalances(db);
     await db.runAsync(
       'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [workspaceId, 'transaction', id, 'updated', JSON.stringify({ amountPaise, kind }), now]
+      [
+        workspaceId,
+        'transaction',
+        id,
+        'updated',
+        JSON.stringify({
+          amountPaise,
+          kind,
+          accountId,
+          splitExpenseId: existing.split_expense_id ?? null,
+        }),
+        now,
+      ]
     );
   });
 }
@@ -928,6 +963,10 @@ export async function deleteTransaction(id: number): Promise<void> {
       }
     }
 
+    await db.runAsync(
+      'UPDATE transactions SET refund_of_transaction_id = NULL WHERE refund_of_transaction_id = ?',
+      [id]
+    );
     await db.runAsync(
       'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE transaction_id = ?)',
       [id]
@@ -1165,6 +1204,7 @@ export async function approvePendingTransaction(
     entryKind?: EntryKind;
     accountId?: number | null;
     toAccountId?: number | null;
+    refundOfTransactionId?: number | null;
     rememberRule?: boolean;
   }
 ): Promise<void> {
@@ -1254,8 +1294,30 @@ export async function approvePendingTransaction(
     const uiType: EntryType = entryKind === 'income' || entryKind === 'refund' ? 'income' : 'expense';
     const accountId = await resolveDefaultAccountId(db, workspaceId, row.payment_mode, options?.accountId);
 
+    let refundOfId: number | null = null;
+    if (entryKind === 'refund' && typeof options?.refundOfTransactionId === 'number') {
+      const origTxn = await db.getFirstAsync<{ id: number; amount_paise: number }>(
+        "SELECT id, amount_paise FROM transactions WHERE id = ? AND workspace_id = ? AND type = 'expense'",
+        [options.refundOfTransactionId, workspaceId]
+      );
+      if (!origTxn) {
+        throw new Error('Linked original purchase must belong to the selected workspace.');
+      }
+      const prevRefundRow = await db.getFirstAsync<{ total: number | null }>(
+        "SELECT COALESCE(SUM(amount_paise), 0) as total FROM transactions WHERE refund_of_transaction_id = ? AND entry_kind = 'refund'",
+        [origTxn.id]
+      );
+      const remainingPaise = Math.max(0, origTxn.amount_paise - (prevRefundRow?.total ?? 0));
+      if (amountPaise > remainingPaise) {
+        throw new Error(
+          `Refund (${fromPaise(amountPaise)}) exceeds remaining refundable amount (${fromPaise(remainingPaise)}).`
+        );
+      }
+      refundOfId = origTxn.id;
+    }
+
     const res = await db.runAsync(
-      'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at, refund_of_transaction_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         cleanAmount,
         amountPaise,
@@ -1268,6 +1330,7 @@ export async function approvePendingTransaction(
         finalNote,
         row.date,
         createdAt,
+        refundOfId,
       ]
     );
 
@@ -1493,7 +1556,7 @@ export async function restoreBackupSnapshot(
       const createdAt = t.createdAt || new Date().toISOString();
 
       await db.runAsync(
-        'INSERT INTO transactions (id, amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at, split_expense_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO transactions (id, amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at, split_expense_id, refund_of_transaction_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           t.id,
           fromPaise(amountPaise),
@@ -1508,6 +1571,7 @@ export async function restoreBackupSnapshot(
           t.date,
           createdAt,
           (t as any).splitExpenseId ?? null,
+          (t as any).refundOfTransactionId ?? null,
         ]
       );
 

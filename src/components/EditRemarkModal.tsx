@@ -73,22 +73,39 @@ export function EditRemarkModal({
 
   const isSplit = Boolean(transaction.splitExpenseId);
   const isRefund = transaction.entryKind === 'refund';
+  const activeAccounts = accounts.filter((a) => !a.isArchived);
+
+  const isAccountCompatible = (acc: Account, mode: PaymentMode) => {
+    if (mode === 'Cash') return acc.kind === 'cash';
+    if (mode === 'Card') return acc.kind === 'credit_card';
+    return acc.kind === 'bank' || acc.kind === 'wallet';
+  };
 
   const pickAccountForMode = (mode: PaymentMode) => {
-    if (accounts.length === 0) return null;
-    if (mode === 'Cash') return (accounts.find((a) => a.kind === 'cash') ?? accounts[0]).id;
+    if (activeAccounts.length === 0) return null;
+    if (mode === 'Cash') return (activeAccounts.find((a) => a.kind === 'cash') ?? null)?.id ?? null;
     if (mode === 'Card') {
-      return (
-        accounts.find((a) => a.kind === 'credit_card') ??
-        accounts.find((a) => a.kind !== 'cash') ??
-        accounts[0]
-      ).id;
+      return (activeAccounts.find((a) => a.kind === 'credit_card') ?? null)?.id ?? null;
     }
     return (
-      accounts.find((a) => a.kind === 'bank') ??
-      accounts.find((a) => a.kind !== 'cash') ??
-      accounts[0]
-    ).id;
+      activeAccounts.find((a) => a.kind === 'bank' || a.kind === 'wallet') ?? null
+    )?.id ?? null;
+  };
+
+  const handlePaymentModeChange = (mode: PaymentMode) => {
+    if (mode === paymentMode) return;
+    setPaymentMode(mode);
+    const currentAcc = activeAccounts.find((a) => a.id === selectedAccountId);
+    if (currentAcc && isAccountCompatible(currentAcc, mode)) {
+      return;
+    }
+    const nextAccId = pickAccountForMode(mode);
+    setSelectedAccountId(nextAccId);
+    if (activeAccounts.length > 0 && nextAccId === null) {
+      setError(`No ${mode} account found. Select an account below.`);
+    } else {
+      setError('');
+    }
   };
 
   const handleSave = async () => {
@@ -147,11 +164,18 @@ export function EditRemarkModal({
             <View
               style={[
                 styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, marginBottom: 10 },
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, marginBottom: 10, gap: 4 },
               ]}
             >
+              <Text style={[styles.label, { color: theme.textPrimary }]}>
+                Split Expense Summary
+              </Text>
               <Text style={[styles.meta, { color: theme.textSecondary }]}>
-                Linked to a Khata Split Expense — amount is locked to keep friend balances consistent. Delete and re-split in Khata to resize shares.
+                Your share: {currency}
+                {transaction.amount} • Amount is locked to keep friend balances consistent.
+              </Text>
+              <Text style={[styles.meta, { color: theme.mainComp }]}>
+                Changing the payment account moves the entire split bill across accounts.
               </Text>
             </View>
           )}
@@ -232,10 +256,7 @@ export function EditRemarkModal({
                 return (
                   <Pressable
                     key={m}
-                    onPress={() => {
-                      setPaymentMode(m);
-                      setSelectedAccountId(pickAccountForMode(m));
-                    }}
+                    onPress={() => handlePaymentModeChange(m)}
                     style={[
                       styles.modeChip,
                       {
@@ -258,7 +279,7 @@ export function EditRemarkModal({
             </View>
           </View>
 
-          {accounts.length > 0 && (
+          {activeAccounts.length > 0 && (
             <View style={styles.field}>
               <Text style={[styles.label, { color: theme.textSecondary }]}>
                 Account
@@ -268,7 +289,7 @@ export function EditRemarkModal({
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.catRow}
               >
-                {accounts.map((acc) => {
+                {activeAccounts.map((acc) => {
                   const active = selectedAccountId === acc.id;
                   return (
                     <Pressable

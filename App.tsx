@@ -161,6 +161,7 @@ function TackerAppContent() {
   });
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [allExpenseTxns, setAllExpenseTxns] = useState<Transaction[]>([]);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -297,10 +298,11 @@ function TackerAppContent() {
     }
     const cfgPre = await getSettings();
     const activeWsId = cfgPre.activeWorkspaceId ?? 1;
-    const [cats, txns, pendings, cfg, wsList, accList, allAccList, planCfg, goalsList, billsList, peopleList, groupsList, bizPartiesList, bizEntriesList, closingsList, staffList, logsList] =
+    const [cats, txns, allTxns, pendings, cfg, wsList, accList, allAccList, planCfg, goalsList, billsList, peopleList, groupsList, bizPartiesList, bizEntriesList, closingsList, staffList, logsList] =
       await Promise.all([
         getCategories(),
         getTransactions(activeWsId),
+        getTransactions(),
         getPendingTransactions(),
         getSettings(),
         getWorkspaces(),
@@ -319,6 +321,7 @@ function TackerAppContent() {
       ]);
     setCategories(cats);
     setTransactions(txns);
+    setAllExpenseTxns(allTxns.filter((t) => t.type === 'expense' && t.entryKind !== 'refund'));
     setPendingTransactions(pendings);
     setSettings(cfg);
     setWorkspaces(wsList);
@@ -799,7 +802,7 @@ function TackerAppContent() {
                 workspaces={workspaces}
                 accounts={accounts}
                 allAccounts={allAccounts}
-                recentExpenses={transactions.filter((t) => t.type === 'expense' && t.entryKind !== 'refund').slice(0, 10)}
+                recentExpenses={allExpenseTxns}
                 activeWorkspaceId={settings.activeWorkspaceId ?? 1}
                 pendingTransactions={pendingTransactions}
                 onApprovePending={async (pendingId, categoryId, remark, options) => {

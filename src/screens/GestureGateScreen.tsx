@@ -139,22 +139,30 @@ export function GestureGateScreen({
     if (initialBudget > 0) setBudgetText(String(initialBudget));
   }, [initialBudget]);
 
+  const getProfileData = useCallback(() => {
+    const parsedBudget =
+      workspaceMode === 'business'
+        ? 0
+        : Math.round((parseFloat(budgetText) || 0) * 100) / 100;
+    return {
+      userName: userName.trim(),
+      monthlyBudget: Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : 0,
+      gestureType: (doubleShakeOn ? 'shake' : 'double_tap') as GestureType,
+      workspaceMode,
+    };
+  }, [userName, budgetText, doubleShakeOn, workspaceMode]);
+
   const finishSetup = useCallback(
     async (enableShake = doubleShakeOn) => {
       if (completedRef.current) return;
       completedRef.current = true;
-      const parsedBudget =
-        workspaceMode === 'business'
-          ? 0
-          : Math.round((parseFloat(budgetText) || 0) * 100) / 100;
+      const data = getProfileData();
       await onComplete({
-        userName: userName.trim(),
-        monthlyBudget: parsedBudget,
+        ...data,
         gestureType: enableShake ? 'shake' : 'double_tap',
-        workspaceMode,
       });
     },
-    [onComplete, userName, budgetText, doubleShakeOn, workspaceMode]
+    [onComplete, getProfileData, doubleShakeOn]
   );
 
   const checkPermissions = useCallback(async () => {
@@ -482,7 +490,10 @@ export function GestureGateScreen({
                     return (
                       <Pressable
                         key={wm.id}
-                        onPress={() => setWorkspaceMode(wm.id)}
+                        onPress={() => {
+                          setWorkspaceMode(wm.id);
+                          if (wm.id === 'business') setBudgetText('');
+                        }}
                         style={[
                           styles.presetBtn,
                           {
@@ -575,12 +586,7 @@ export function GestureGateScreen({
                     return;
                   }
                   if (onSaveProfile) {
-                    await onSaveProfile({
-                      userName: trimmedName,
-                      monthlyBudget: Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : 0,
-                      gestureType: doubleShakeOn ? 'shake' : 'double_tap',
-                      workspaceMode,
-                    });
+                    await onSaveProfile(getProfileData());
                   }
                   setStage('gesture');
                 }}
@@ -651,22 +657,8 @@ export function GestureGateScreen({
             <View style={[styles.footer, { gap: 10 }]}>
               <Pressable
                 onPress={async () => {
-                  const rawBudget = budgetText.trim();
-                  const parsedBudget = rawBudget
-                    ? Math.round(parseFloat(rawBudget) * 100) / 100
-                    : 0;
                   if (onSaveProfile) {
-                    await onSaveProfile({
-                      userName: userName.trim(),
-                      monthlyBudget:
-                        workspaceMode === 'business'
-                          ? 0
-                          : Number.isFinite(parsedBudget) && parsedBudget > 0
-                          ? parsedBudget
-                          : 0,
-                      gestureType: doubleShakeOn ? 'shake' : 'double_tap',
-                      workspaceMode,
-                    });
+                    await onSaveProfile(getProfileData());
                   }
                   const firstUnresolved = PERMISSION_STEPS.findIndex(
                     (p) => !permStatus[p.key]

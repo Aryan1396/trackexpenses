@@ -1,0 +1,73 @@
+import type { Transaction } from '../types';
+
+function toPaise(rupees: number): number {
+  return Number.isFinite(rupees) ? Math.round(rupees * 100) : 0;
+}
+
+function fromPaise(paise: number): number {
+  return Number.isFinite(paise) ? Math.round(paise) / 100 : 0;
+}
+
+export interface FinancialSummary {
+  grossExpensePaise: number;
+  refundPaise: number;
+  netExpensePaise: number;
+  incomePaise: number;
+  grossExpense: number;
+  refunds: number;
+  netExpense: number;
+  income: number;
+}
+
+function txnPaise(t: Transaction): number {
+  return typeof t.amountPaise === 'number' ? t.amountPaise : toPaise(t.amount);
+}
+
+/**
+ * Centralised financial summary in integer paise.
+ * Refunds reduce expenditure rather than inflating income.
+ */
+export function computeFinancialSummary(transactions: Transaction[]): FinancialSummary {
+  let grossExpensePaise = 0;
+  let refundPaise = 0;
+  let incomePaise = 0;
+
+  for (const t of transactions) {
+    const p = txnPaise(t);
+    if (t.entryKind === 'refund') {
+      refundPaise += p;
+    } else if (t.type === 'expense') {
+      grossExpensePaise += p;
+    } else if (t.type === 'income') {
+      incomePaise += p;
+    }
+  }
+
+  const netExpensePaise = Math.max(0, grossExpensePaise - refundPaise);
+
+  return {
+    grossExpensePaise,
+    refundPaise,
+    netExpensePaise,
+    incomePaise,
+    grossExpense: fromPaise(grossExpensePaise),
+    refunds: fromPaise(refundPaise),
+    netExpense: fromPaise(netExpensePaise),
+    income: fromPaise(incomePaise),
+  };
+}
+
+/**
+ * Calculates remaining refundable amount (in paise) for an expense transaction
+ * given all transactions in the workspace.
+ */
+export function getRemainingRefundablePaise(
+  originalTxn: Transaction,
+  allTransactions: Transaction[]
+): number {
+  const origPaise = txnPaise(originalTxn);
+  const alreadyRefunded = allTransactions
+    .filter((t) => t.entryKind === 'refund' && t.refundOfTransactionId === originalTxn.id)
+    .reduce((sum, t) => sum + txnPaise(t), 0);
+  return Math.max(0, origPaise - alreadyRefunded);
+}

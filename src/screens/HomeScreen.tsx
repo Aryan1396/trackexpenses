@@ -6,6 +6,7 @@ import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatTime, getGreeting, toDateKey } from '../utils/format';
 import { formatPaise } from '../domain/money';
+import { computeFinancialSummary } from '../domain/financialSummary';
 import { BarDatum, TrendBarChart } from '../components/TrendBarChart';
 import { HeroCircleBackdrop } from '../components/HeroCircleBackdrop';
 
@@ -209,23 +210,10 @@ export function HomeScreen({
     };
   }, [period, transactions, monthlyBudget, customStart, customEnd]);
 
-  const totalExpense = useMemo(() => {
-    const gross = filteredTxns
-      .filter((t) => t.type === 'expense')
-      .reduce((s, t) => s + t.amount, 0);
-    const refunds = filteredTxns
-      .filter((t) => t.entryKind === 'refund')
-      .reduce((s, t) => s + t.amount, 0);
-    return Math.max(0, gross - refunds);
+  const { totalExpense, totalIncome } = useMemo(() => {
+    const s = computeFinancialSummary(filteredTxns);
+    return { totalExpense: s.netExpense, totalIncome: s.income };
   }, [filteredTxns]);
-
-  const totalIncome = useMemo(
-    () =>
-      filteredTxns
-        .filter((t) => t.type === 'income' && t.entryKind !== 'refund')
-        .reduce((s, t) => s + t.amount, 0),
-    [filteredTxns]
-  );
 
   const budgetPct = Math.min(
     100,

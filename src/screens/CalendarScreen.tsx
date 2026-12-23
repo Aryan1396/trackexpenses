@@ -6,6 +6,7 @@ import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatShortCurrency, formatTime, sanitizeAmountInput, toDateKey } from '../utils/format';
 import { filterTransactions } from '../utils/transactionFilters';
+import { computeFinancialSummary } from '../domain/financialSummary';
 
 interface CalendarScreenProps {
   theme: ThemePalette;
@@ -50,19 +51,19 @@ export function CalendarScreen({
 
   const { monthIncome, monthExpense, dailyTotals, cells } = useMemo(() => {
     const totals = new Map<string, number>();
-    let inc = 0;
-    let exp = 0;
+    const monthTxns = transactions.filter((t) => t.date.startsWith(monthPrefix));
+    const summary = computeFinancialSummary(monthTxns);
 
-    transactions.forEach((t) => {
-      if (t.date.startsWith(monthPrefix)) {
-        if (t.type === 'income') {
-          inc += t.amount;
-        } else {
-          exp += t.amount;
-          totals.set(t.date, (totals.get(t.date) ?? 0) + t.amount);
-        }
+    monthTxns.forEach((t) => {
+      if (t.entryKind === 'refund') {
+        totals.set(t.date, (totals.get(t.date) ?? 0) - t.amount);
+      } else if (t.type === 'expense') {
+        totals.set(t.date, (totals.get(t.date) ?? 0) + t.amount);
       }
     });
+    for (const [k, v] of totals.entries()) {
+      if (v <= 0) totals.delete(k);
+    }
 
     const firstDay = new Date(year, month, 1).getDay();
     const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -77,8 +78,8 @@ export function CalendarScreen({
     }
 
     return {
-      monthIncome: inc,
-      monthExpense: exp,
+      monthIncome: summary.income,
+      monthExpense: summary.netExpense,
       dailyTotals: totals,
       cells: weeks,
     };
@@ -106,13 +107,11 @@ export function CalendarScreen({
     minAmountText,
   ]);
 
-  const selectedDayExpense = useMemo(
-    () =>
-      selectedDayTxns
-        .filter((t) => t.type === 'expense')
-        .reduce((s, t) => s + t.amount, 0),
+  const selectedDaySummary = useMemo(
+    () => computeFinancialSummary(selectedDayTxns),
     [selectedDayTxns]
   );
+  const selectedDayExpense = selectedDaySummary.netExpense;
 
   const shiftMonth = (delta: number) => {
     const next = new Date(year, month + delta, 1);
@@ -421,11 +420,17 @@ export function CalendarScreen({
           </View>
           <View style={styles.dayRight}>
             <Text style={[styles.dayTotalLabel, { color: theme.textSecondary }]}>
-              Day Total
+              {selectedDaySummary.refunds > 0 ? 'Net spending' : 'Day Total'}
             </Text>
             <Text style={[styles.dayTotalVal, { color: theme.expense }]}>
               -{formatCurrency(selectedDayExpense, currency)}
             </Text>
+            {selectedDaySummary.refunds > 0 && (
+              <Text style={[styles.dayCount, { color: theme.textSecondary }]}>
+                Gross {formatCurrency(selectedDaySummary.grossExpense, currency)} • Refunds{' '}
+                {formatCurrency(selectedDaySummary.refunds, currency)}
+              </Text>
+            )}
           </View>
         </View>
 
@@ -450,13 +455,16 @@ export function CalendarScreen({
                 >
                   <View style={styles.txnLeft}>
                     <View style={[styles.emojiBox, { backgroundColor: theme.bgSubtle }]}>
-                      <Text style={styles.emoji}>{cat?.emoji ?? '💸'}</Text>
+                      <Text style={styles.emoji}>
+                        {t.entryKind === 'refund' ? '↩️' : cat?.emoji ?? '💸'}
+                      </Text>
                     </View>
                     <View>
                       <Text style={[styles.txnTitle, { color: theme.textPrimary }]}>
                         {t.note || cat?.name || 'Transaction'}
                       </Text>
                       <Text style={[styles.txnMeta, { color: theme.textSecondary }]}>
+                        {t.entryKind === 'refund' ? 'Refund • ' : ''}
                         {cat?.name ?? 'Other'} • {t.paymentMode}
                         {formatTime(t.createdAt) ? ` • ${formatTime(t.createdAt)}` : ''}
                       </Text>

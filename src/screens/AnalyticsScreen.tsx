@@ -4,6 +4,7 @@ import { Category, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency } from '../utils/format';
+import { computeFinancialSummary } from '../domain/financialSummary';
 import { CategoryDonutChart, DonutSlice } from '../components/CategoryDonutChart';
 
 interface AnalyticsScreenProps {
@@ -47,6 +48,7 @@ export function AnalyticsScreen({
     }));
 
     const sorted = [...stats].sort((a, b) => b.spent - a.spent);
+    const summary = computeFinancialSummary(transactions);
     const donutSlices: DonutSlice[] = sorted.map((c) => ({
       id: c.id,
       name: c.name,
@@ -55,7 +57,7 @@ export function AnalyticsScreen({
       amount: c.spent,
     }));
 
-    return { categoryStats: sorted, totalSpent: total, slices: donutSlices };
+    return { categoryStats: sorted, totalSpent: summary.netExpense, slices: donutSlices };
   }, [categories, transactions]);
 
   return (

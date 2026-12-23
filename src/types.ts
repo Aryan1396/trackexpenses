@@ -171,6 +171,7 @@ export interface Transaction {
   date: string; // YYYY-MM-DD
   createdAt: string;
   splitExpenseId?: number | null;
+  refundOfTransactionId?: number | null;
 }
 
 export interface PendingTransaction {

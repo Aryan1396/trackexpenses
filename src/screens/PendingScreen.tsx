@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { Account, Category, PendingTransaction, Transaction, Workspace } from '../types';
 import { EntryKind } from '../domain/accounting';
+import { fromPaise } from '../domain/money';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatTime } from '../utils/format';
@@ -26,6 +28,7 @@ interface PendingScreenProps {
       entryKind?: EntryKind;
       accountId?: number | null;
       toAccountId?: number | null;
+      refundOfTransactionId?: number | null;
       rememberRule?: boolean;
     }
   ) => Promise<void> | void;
@@ -52,6 +55,11 @@ export function PendingScreen({
   const [wsSelection, setWsSelection] = useState<Record<number, number>>({});
   const [fromAccMap, setFromAccMap] = useState<Record<number, number>>({});
   const [toAccMap, setToAccMap] = useState<Record<number, number>>({});
+  const [refundOriginMap, setRefundOriginMap] = useState<Record<number, number | null>>({});
+  const [refundQueryMap, setRefundQueryMap] = useState<Record<number, string>>({});
+  const [refundPeriodMap, setRefundPeriodMap] = useState<
+    Record<number, 'all' | 'this_month' | 'last_month'>
+  >({});
   const [rememberMap, setRememberMap] = useState<Record<number, boolean>>({});
   const [errorMap, setErrorMap] = useState<Record<number, string>>({});
   const [lastDismissed, setLastDismissed] = useState<PendingTransaction | null>(null);
@@ -237,6 +245,16 @@ export function PendingScreen({
                               delete next[p.id];
                               return next;
                             });
+                            setRefundOriginMap((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            });
+                            setRefundQueryMap((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            });
                             setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
                           }}
                           style={[
@@ -266,33 +284,159 @@ export function PendingScreen({
                   const pool = allAccounts && allAccounts.length > 0 ? allAccounts : accounts;
                   const wsAccounts = pool.filter((a) => a.workspaceId === selWs);
                   const selectedKind = kinds[p.id] ?? 'expense';
-                  if (selectedKind === 'refund' && recentExpenses.length > 0) {
+                  if (selectedKind === 'refund') {
+                    const wsExpenses = recentExpenses.filter(
+                      (exp) => (exp.workspaceId ?? 1) === selWs
+                    );
+                    const now = new Date();
+                    const thisMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+                    const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+                    const lastMonthPrefix = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, '0')}`;
+                    const periodFilter = refundPeriodMap[p.id] ?? 'all';
+                    const q = (refundQueryMap[p.id] ?? '').trim().toLowerCase();
+                    const filteredExp = wsExpenses.filter((exp) => {
+                      if (periodFilter === 'this_month' && !exp.date.startsWith(thisMonthPrefix)) {
+                        return false;
+                      }
+                      if (periodFilter === 'last_month' && !exp.date.startsWith(lastMonthPrefix)) {
+                        return false;
+                      }
+                      if (!q) return true;
+                      return (
+                        (exp.note || '').toLowerCase().includes(q) ||
+                        String(exp.amount).includes(q) ||
+                        exp.date.includes(q)
+                      );
+                    });
+                    const linkedOrig = wsExpenses.find(
+                      (exp) => exp.id === refundOriginMap[p.id]
+                    );
                     return (
                       <View style={{ gap: 6 }}>
                         <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
                           Link to original purchase (optional):
                         </Text>
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
-                          {recentExpenses.slice(0, 8).map((exp) => (
-                            <Pressable
-                              key={`ref-orig-${p.id}-${exp.id}`}
-                              onPress={() => {
-                                setRemarks((prev) => ({
-                                  ...prev,
-                                  [p.id]: `Refund: ${exp.note || 'Purchase'}`,
-                                }));
-                              }}
-                              style={[
-                                styles.miniChip,
-                                { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-                              ]}
-                            >
-                              <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
-                                {exp.note || 'Expense'} ({formatCurrency(exp.amount, currency)})
+                        {linkedOrig ? (
+                          <View
+                            style={[
+                              styles.remarkInput,
+                              {
+                                backgroundColor: theme.bgSubtle,
+                                borderColor: theme.mainComp,
+                                gap: 4,
+                              },
+                            ]}
+                          >
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <Text style={[styles.miniChipText, { color: theme.mainComp }]}>
+                                ✓ {linkedOrig.note || 'Expense'} ({formatCurrency(linkedOrig.amount, currency)})
                               </Text>
-                            </Pressable>
-                          ))}
-                        </ScrollView>
+                              <Pressable
+                                onPress={() =>
+                                  setRefundOriginMap((prev) => ({ ...prev, [p.id]: null }))
+                                }
+                              >
+                                <Text style={[styles.miniChipText, { color: theme.expense }]}>
+                                  Remove
+                                </Text>
+                              </Pressable>
+                            </View>
+                            <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                              {linkedOrig.date} • Remaining refundable:{' '}
+                              {formatCurrency(fromPaise(linkedOrig.amountPaise ?? Math.round(linkedOrig.amount * 100)), currency)}
+                            </Text>
+                          </View>
+                        ) : (
+                          <>
+                            {wsExpenses.length > 0 && (
+                              <>
+                                <TextInput
+                                  value={refundQueryMap[p.id] ?? ''}
+                                  onChangeText={(txt) =>
+                                    setRefundQueryMap((prev) => ({ ...prev, [p.id]: txt }))
+                                  }
+                                  placeholder="Search merchant, amount or date"
+                                  placeholderTextColor={theme.textSecondary}
+                                  style={[
+                                    styles.remarkInput,
+                                    {
+                                      backgroundColor: theme.bgSubtle,
+                                      borderColor: theme.border,
+                                      color: theme.textPrimary,
+                                    },
+                                  ]}
+                                />
+                                <View style={styles.optionRow}>
+                                  {(
+                                    [
+                                      { id: 'all', label: 'All' },
+                                      { id: 'this_month', label: 'This month' },
+                                      { id: 'last_month', label: 'Last month' },
+                                    ] as const
+                                  ).map((pf) => {
+                                    const active = periodFilter === pf.id;
+                                    return (
+                                      <Pressable
+                                        key={`rp-${p.id}-${pf.id}`}
+                                        onPress={() =>
+                                          setRefundPeriodMap((prev) => ({ ...prev, [p.id]: pf.id }))
+                                        }
+                                        style={[
+                                          styles.miniChip,
+                                          {
+                                            backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                            borderColor: active ? theme.mainComp : theme.border,
+                                          },
+                                        ]}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.miniChipText,
+                                            { color: active ? theme.mainCompText : theme.textSecondary },
+                                          ]}
+                                        >
+                                          {pf.label}
+                                        </Text>
+                                      </Pressable>
+                                    );
+                                  })}
+                                </View>
+                              </>
+                            )}
+                            {filteredExp.length === 0 ? (
+                              <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                                No eligible purchases found in this workspace.
+                              </Text>
+                            ) : (
+                              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                                {filteredExp.slice(0, 25).map((exp) => (
+                                  <Pressable
+                                    key={`ref-orig-${p.id}-${exp.id}`}
+                                    onPress={() => {
+                                      Haptics.selectionAsync().catch(() => {});
+                                      setRefundOriginMap((prev) => ({
+                                        ...prev,
+                                        [p.id]: exp.id,
+                                      }));
+                                      setRemarks((prev) => ({
+                                        ...prev,
+                                        [p.id]: `Refund: ${exp.note || 'Purchase'}`,
+                                      }));
+                                    }}
+                                    style={[
+                                      styles.miniChip,
+                                      { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                                    ]}
+                                  >
+                                    <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
+                                      {exp.note || 'Expense'} ({formatCurrency(exp.amount, currency)})
+                                    </Text>
+                                  </Pressable>
+                                ))}
+                              </ScrollView>
+                            )}
+                          </>
+                        )}
                       </View>
                     );
                   }
@@ -464,6 +608,8 @@ export function PendingScreen({
                                 {
                                   workspaceId: wsSelection[p.id] ?? activeWorkspaceId,
                                   entryKind: selectedKind,
+                                  refundOfTransactionId:
+                                    selectedKind === 'refund' ? refundOriginMap[p.id] ?? null : null,
                                   rememberRule: Boolean(rememberMap[p.id]),
                                 }
                               );

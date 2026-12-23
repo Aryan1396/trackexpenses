@@ -416,5 +416,53 @@ test('Regression QA#4: CSV rejects unquoted 1,200, unsupported direction Due, un
   assert.equal(report.totalPayablePaise, 75_000);
 });
 
+test('Regression QA#5: Central financialSummary excludes refunds from income & tracks remaining refundable paise', async () => {
+  const { computeFinancialSummary, getRemainingRefundablePaise } = await import(
+    '../src/domain/financialSummary.ts'
+  );
+
+  const txns = [
+    {
+      id: 1,
+      amount: 800,
+      amountPaise: 80_000,
+      type: 'expense' as const,
+      entryKind: 'expense' as const,
+      workspaceId: 1,
+      accountId: 2,
+      categoryId: 1,
+      paymentMode: 'UPI' as const,
+      note: 'Lunch',
+      date: '2026-12-15',
+      createdAt: '2026-12-15T12:00:00.000Z',
+    },
+    {
+      id: 2,
+      amount: 300,
+      amountPaise: 30_000,
+      type: 'income' as const,
+      entryKind: 'refund' as const,
+      workspaceId: 1,
+      accountId: 2,
+      categoryId: 1,
+      paymentMode: 'UPI' as const,
+      note: 'Refund: Lunch',
+      date: '2026-12-16',
+      createdAt: '2026-12-16T12:00:00.000Z',
+      refundOfTransactionId: 1,
+    },
+  ];
+
+  const summary = computeFinancialSummary(txns);
+  assert.equal(summary.incomePaise, 0);
+  assert.equal(summary.grossExpensePaise, 80_000);
+  assert.equal(summary.refundPaise, 30_000);
+  assert.equal(summary.netExpensePaise, 50_000);
+
+  const remaining = getRemainingRefundablePaise(txns[0], txns);
+  assert.equal(remaining, 50_000);
+});
+
+
 
 
