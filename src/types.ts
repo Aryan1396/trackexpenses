@@ -4,7 +4,7 @@ export type ThemeMode = 'light' | 'dark';
 export type PeriodType = 'daily' | 'weekly' | 'monthly' | 'custom';
 export type EntryType = 'expense' | 'income';
 export type PaymentMode = 'UPI' | 'Cash' | 'Card';
-export type ScreenTab = 'home' | 'calendar' | 'pending' | 'analytics' | 'settings';
+export type ScreenTab = 'home' | 'plan' | 'split' | 'activity' | 'investments' | 'pending' | 'accounts' | 'settings';
 export type WorkspaceType = 'personal' | 'business';
 export type AccountKind = 'cash' | 'bank' | 'savings' | 'current' | 'credit_card' | 'wallet';
 
@@ -61,6 +61,9 @@ export interface KhataPerson {
   workspaceId: number;
   name: string;
   phone: string;
+  handle?: string;
+  publicCode?: string;
+  isGuest?: boolean;
   /** Positive = you will receive; Negative = you will pay; 0 = settled */
   netBalancePaise: number;
   createdAt: string;
@@ -200,4 +203,50 @@ export interface AppSettings {
   language?: 'en' | 'gu' | 'hi';
   appPinHash?: string;
   lastBackupAt?: string;
+  userHandle?: string;
+  publicCode?: string;
+}
+
+export interface InvestmentMandate {
+  id: number;
+  workspaceId: number;
+  symbol: string;
+  broker: string;
+  accountId: number | null;
+  blockedPaise: number;
+  allottedPaise: number;
+  unitsAllotted: number;
+  status: 'blocked' | 'allotted' | 'released';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InvestmentLot {
+  id: number;
+  workspaceId: number;
+  symbol: string;
+  broker: string;
+  origin: 'ipo' | 'market';
+  totalUnits: number;
+  remainingUnits: number;
+  totalCostPaise: number;
+  remainingCostPaise: number;
+  feesPaise: number;
+  tradeDate: string;
+  createdAt: string;
+}
+
+export interface InvestmentDisposal {
+  id: number;
+  workspaceId: number;
+  lotId: number;
+  symbol: string;
+  unitsSold: number;
+  grossProceedsPaise: number;
+  sellFeesPaise: number;
+  netProceedsPaise: number;
+  costReleasedPaise: number;
+  realisedGainPaise: number;
+  tradeDate: string;
+  createdAt: string;
 }

@@ -38,17 +38,24 @@ import {
   restoreFromGoogleDrive,
   signInGoogleDrive,
 } from '../services/googleDriveBackup';
+import { getSettings } from '../db/database';
+import { formatPublicCode, generatePublicCode, normalizeHandle } from '../domain/identity';
 
 interface GestureGateScreenProps {
   theme: ThemePalette;
   initialName: string;
   initialBudget: number;
+  initialHandle?: string;
+  initialPublicCode?: string;
   initialGestureType?: GestureType;
   profileDone?: boolean;
+  needsIdentityOnly?: boolean;
   requirePermissionsNow?: boolean;
   onSaveProfile?: (data: {
     userName: string;
     monthlyBudget: number;
+    userHandle: string;
+    publicCode: string;
     gestureType: GestureType;
     workspaceMode: WorkspaceUsageMode;
   }) => Promise<void>;
@@ -56,6 +63,8 @@ interface GestureGateScreenProps {
   onComplete: (data: {
     userName: string;
     monthlyBudget: number;
+    userHandle: string;
+    publicCode: string;
     gestureType: GestureType;
     workspaceMode: WorkspaceUsageMode;
   }) => Promise<void>;
@@ -93,7 +102,10 @@ export function GestureGateScreen({
   theme,
   initialName,
   initialBudget,
+  initialHandle = '',
+  initialPublicCode = '',
   profileDone = false,
+  needsIdentityOnly = false,
   requirePermissionsNow = false,
   onSaveProfile,
   onRestoredFromDrive,
@@ -101,9 +113,13 @@ export function GestureGateScreen({
 }: GestureGateScreenProps) {
   const insets = useSafeAreaInsets();
   const [userName, setUserName] = useState(initialName || '');
+  const [userHandle, setUserHandle] = useState(initialHandle || '');
+  const [publicCode, setPublicCode] = useState(
+    () => initialPublicCode || generatePublicCode()
+  );
   const [budgetText, setBudgetText] = useState(initialBudget ? String(initialBudget) : '');
+  const [isReturningUser, setIsReturningUser] = useState(needsIdentityOnly);
   const [doubleShakeOn, setDoubleShakeOn] = useState(true);
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceUsageMode>('personal');
   const [driveUser, setDriveUser] = useState<GoogleDriveUser | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
   const [dialog, setDialog] = useState<ThemedDialogState>({
@@ -112,9 +128,9 @@ export function GestureGateScreen({
     message: '',
   });
 
-  // stage: 'google' (Continue with Google) -> 'profile' (only if new user) -> 'gesture' (Gesture + Permission popups)
+  // stage: 'google' (Continue with Google) -> 'profile' (new or existing user missing @username) -> 'gesture' (Permission popups)
   const [stage, setStage] = useState<'google' | 'profile' | 'gesture'>(
-    profileDone ? 'gesture' : 'google'
+    needsIdentityOnly ? 'profile' : profileDone ? 'gesture' : 'google'
   );
   const [permStep, setPermStep] = useState(0);
   const [deniedMsg, setDeniedMsg] = useState('');
@@ -136,21 +152,27 @@ export function GestureGateScreen({
     if (initialName) setUserName(initialName);
   }, [initialName]);
   useEffect(() => {
+    if (initialHandle) setUserHandle(initialHandle);
+  }, [initialHandle]);
+  useEffect(() => {
+    if (initialPublicCode) setPublicCode(initialPublicCode);
+  }, [initialPublicCode]);
+  useEffect(() => {
     if (initialBudget > 0) setBudgetText(String(initialBudget));
   }, [initialBudget]);
 
   const getProfileData = useCallback(() => {
-    const parsedBudget =
-      workspaceMode === 'business'
-        ? 0
-        : Math.round((parseFloat(budgetText) || 0) * 100) / 100;
+    const parsedBudget = Math.round((parseFloat(budgetText) || 0) * 100) / 100;
+    const norm = normalizeHandle(userHandle);
     return {
       userName: userName.trim(),
       monthlyBudget: Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : 0,
+      userHandle: norm.ok ? norm.handle : userHandle.trim().replace(/^@+/, '').toLowerCase(),
+      publicCode: publicCode || generatePublicCode(),
       gestureType: (doubleShakeOn ? 'shake' : 'double_tap') as GestureType,
-      workspaceMode,
+      workspaceMode: 'personal' as WorkspaceUsageMode,
     };
-  }, [userName, budgetText, doubleShakeOn, workspaceMode]);
+  }, [userName, userHandle, publicCode, budgetText, doubleShakeOn]);
 
   const finishSetup = useCallback(
     async (enableShake = doubleShakeOn) => {
@@ -223,18 +245,37 @@ export function GestureGateScreen({
       const existing = await hasExistingDriveBackup();
       if (existing.exists) {
         const restored = await restoreFromGoogleDrive();
+        const restoredCfg = await getSettings();
         if (onRestoredFromDrive) await onRestoredFromDrive();
-        await finishSetup();
-        setDialog({
-          visible: true,
-          title: 'Welcome Back!',
-          message: `Restored ${restored.txnCount} transaction(s) from ${user.email}.`,
-          tone: 'success',
-          confirmLabel: 'Continue',
-        });
+        if (restoredCfg.userName) setUserName(restoredCfg.userName);
+        if (restoredCfg.monthlyBudget > 0) setBudgetText(String(restoredCfg.monthlyBudget));
+        if (restoredCfg.userHandle) setUserHandle(restoredCfg.userHandle);
+        if (restoredCfg.publicCode) setPublicCode(restoredCfg.publicCode);
+
+        if (restoredCfg.userHandle && restoredCfg.publicCode) {
+          await finishSetup();
+          setDialog({
+            visible: true,
+            title: 'Welcome Back!',
+            message: `Restored ${restored.txnCount} transaction(s) from ${user.email}.`,
+            tone: 'success',
+            confirmLabel: 'Continue',
+          });
+        } else {
+          setIsReturningUser(true);
+          setStage('profile');
+          setDialog({
+            visible: true,
+            title: 'Update Your Profile',
+            message: `Restored ${restored.txnCount} transaction(s). Please choose your unique @username to finish updating to Tracker v2.`,
+            tone: 'default',
+            confirmLabel: 'Continue',
+          });
+        }
       } else {
         const first = user.name?.split(' ')[0]?.trim();
         if (first) setUserName(first);
+        setIsReturningUser(false);
         setStage('profile');
       }
     } catch (err: any) {
@@ -434,12 +475,12 @@ export function GestureGateScreen({
           >
             <View style={styles.heroWrap}>
               <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
-                NEW ACCOUNT
+                {isReturningUser ? 'UPDATE PROFILE • TRACKER V2' : 'NEW ACCOUNT'}
               </Text>
               <Text style={[styles.title, { color: theme.textPrimary }]}>
-                {workspaceMode === 'business'
-                  ? 'Set your name & workspace.'
-                  : 'Set your name & monthly budget.'}
+                {isReturningUser
+                  ? 'Enter your username & Tracker ID.'
+                  : 'Set your name, username & budget.'}
               </Text>
               <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
                 {driveUser
@@ -476,87 +517,68 @@ export function GestureGateScreen({
 
               <View style={styles.field}>
                 <Text style={[styles.label, { color: theme.textSecondary }]}>
-                  HOW WILL YOU USE TRACKER?
+                  ENTER YOUR @USERNAME
                 </Text>
-                <View style={styles.presetRow}>
-                  {(
-                    [
-                      { id: 'personal', label: 'Personal' },
-                      { id: 'business', label: 'Business' },
-                      { id: 'both', label: 'Both' },
-                    ] as Array<{ id: WorkspaceUsageMode; label: string }>
-                  ).map((wm) => {
-                    const active = workspaceMode === wm.id;
-                    return (
-                      <Pressable
-                        key={wm.id}
-                        onPress={() => {
-                          setWorkspaceMode(wm.id);
-                          if (wm.id === 'business') setBudgetText('');
-                        }}
-                        style={[
-                          styles.presetBtn,
-                          {
-                            backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                            borderColor: active ? theme.mainComp : theme.border,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.presetText,
-                            { color: active ? theme.mainCompText : theme.textPrimary },
-                          ]}
-                        >
-                          {wm.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                <TextInput
+                  value={userHandle}
+                  onChangeText={(t) => setUserHandle(t.replace(/\s+/g, ''))}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder="e.g. @aryan_patel"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.bigInput,
+                    {
+                      backgroundColor: theme.bgSubtle,
+                      borderColor: theme.border,
+                      color: theme.textPrimary,
+                    },
+                  ]}
+                />
+                <Text style={[styles.subtitle, { color: theme.textSecondary, fontSize: 11 }]}>
+                  Your unique 8-digit Tracker ID: {formatPublicCode(publicCode)}
+                </Text>
               </View>
 
-              {workspaceMode !== 'business' && (
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: theme.textSecondary }]}>
-                    MONTHLY BUDGET (₹ INR)
-                  </Text>
-                  <TextInput
-                    value={budgetText}
-                    onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
-                    keyboardType="numeric"
-                    placeholder="30000"
-                    placeholderTextColor={theme.textSecondary}
-                    style={[
-                      styles.bigInput,
-                      {
-                        backgroundColor: theme.bgSubtle,
-                        borderColor: theme.border,
-                        color: theme.textPrimary,
-                      },
-                    ]}
-                  />
-                  <View style={styles.presetRow}>
-                    {[15000, 30000, 50000].map((preset) => (
-                      <Pressable
-                        key={preset}
-                        onPress={() => setBudgetText(String(preset))}
-                        style={[
-                          styles.presetBtn,
-                          {
-                            backgroundColor: theme.bgSubtle,
-                            borderColor: theme.border,
-                          },
-                        ]}
-                      >
-                        <Text style={[styles.presetText, { color: theme.textPrimary }]}>
-                          ₹{preset / 1000}k
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>
+                  MONTHLY BUDGET (₹ INR)
+                </Text>
+                <TextInput
+                  value={budgetText}
+                  onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
+                  keyboardType="numeric"
+                  placeholder="30000"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.bigInput,
+                    {
+                      backgroundColor: theme.bgSubtle,
+                      borderColor: theme.border,
+                      color: theme.textPrimary,
+                    },
+                  ]}
+                />
+                <View style={styles.presetRow}>
+                  {[15000, 30000, 50000].map((preset) => (
+                    <Pressable
+                      key={preset}
+                      onPress={() => setBudgetText(String(preset))}
+                      style={[
+                        styles.presetBtn,
+                        {
+                          backgroundColor: theme.bgSubtle,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.presetText, { color: theme.textPrimary }]}>
+                        ₹{preset / 1000}k
+                      </Text>
+                    </Pressable>
+                  ))}
                 </View>
-              )}
+              </View>
 
               <Pressable
                 onPress={async () => {
@@ -575,7 +597,18 @@ export function GestureGateScreen({
                     });
                     return;
                   }
-                  if (workspaceMode !== 'business' && (!Number.isFinite(parsedBudget) || parsedBudget <= 0)) {
+                  const normHandle = normalizeHandle(userHandle);
+                  if (!normHandle.ok) {
+                    setDialog({
+                      visible: true,
+                      title: 'Valid Username Required',
+                      message: normHandle.error ?? 'Enter a valid @username (3-24 characters, letters, numbers, underscores).',
+                      tone: 'danger',
+                      confirmLabel: 'OK',
+                    });
+                    return;
+                  }
+                  if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) {
                     setDialog({
                       visible: true,
                       title: 'Valid Budget Required',
@@ -586,9 +619,17 @@ export function GestureGateScreen({
                     return;
                   }
                   if (onSaveProfile) {
-                    await onSaveProfile(getProfileData());
+                    await onSaveProfile({
+                      ...getProfileData(),
+                      userHandle: normHandle.handle,
+                      publicCode,
+                    });
                   }
-                  setStage('gesture');
+                  if (needsIdentityOnly && profileDone) {
+                    await finishSetup();
+                  } else {
+                    setStage('gesture');
+                  }
                 }}
                 style={[styles.primaryBtn, { backgroundColor: theme.mainComp }]}
               >

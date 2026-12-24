@@ -28,6 +28,9 @@ interface HomeScreenProps {
   onOpenAccounts?: () => void;
   onOpenPlan?: () => void;
   onOpenKhata?: () => void;
+  onOpenInvest?: () => void;
+  investedCostPaise?: number;
+  blockedMandatePaise?: number;
   onOpenPending?: () => void;
   onDoubleTapHero?: () => void;
 }
@@ -50,6 +53,9 @@ export function HomeScreen({
   onOpenAccounts,
   onOpenPlan,
   onOpenKhata,
+  onOpenInvest,
+  investedCostPaise = 0,
+  blockedMandatePaise = 0,
   onOpenPending,
   onDoubleTapHero,
 }: HomeScreenProps) {
@@ -499,27 +505,15 @@ export function HomeScreen({
             </Text>
           </Pressable>
           <Pressable
-            onPress={onOpenAccounts}
+            onPress={onOpenInvest ?? onOpenPlan}
             style={[
               styles.quickActionBtn,
               { backgroundColor: theme.bgSubtle, borderColor: theme.border },
             ]}
           >
-            <Ionicons name="swap-horizontal-outline" size={16} color={theme.mainComp} />
+            <Ionicons name="trending-up-outline" size={16} color={theme.mainComp} />
             <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
-              Accounts
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={onOpenPlan}
-            style={[
-              styles.quickActionBtn,
-              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-            ]}
-          >
-            <Ionicons name="pie-chart-outline" size={16} color={theme.mainComp} />
-            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
-              Plan
+              Invest
             </Text>
           </Pressable>
           <Pressable
@@ -531,7 +525,7 @@ export function HomeScreen({
           >
             <Ionicons name="people-outline" size={16} color={theme.mainComp} />
             <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
-              Khata
+              Split bill
             </Text>
           </Pressable>
         </View>
@@ -559,7 +553,7 @@ export function HomeScreen({
           </Pressable>
         )}
 
-        {/* Accounts Summary */}
+        {/* Available Cash / Accounts Summary */}
         {accounts.length > 0 && (
           <Pressable
             onPress={onOpenAccounts}
@@ -571,13 +565,36 @@ export function HomeScreen({
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               <Ionicons name="wallet-outline" size={18} color={theme.mainComp} />
               <Text style={[styles.pendingBannerText, { color: theme.textPrimary }]}>
-                {accounts.length} Accounts • Net{' '}
+                Available cash ({accounts.length}) •{' '}
                 {hideBalance
                   ? `${currency} ••••`
                   : formatPaise(
                       accounts.reduce((s, a) => s + a.currentBalancePaise, 0),
                       currency
                     )}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
+          </Pressable>
+        )}
+
+        {/* Invested at Cost Summary (hidden until relevant) */}
+        {(investedCostPaise > 0 || blockedMandatePaise > 0) && (
+          <Pressable
+            onPress={onOpenInvest}
+            style={[
+              styles.pendingBanner,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name="trending-up-outline" size={18} color={theme.mainComp} />
+              <Text style={[styles.pendingBannerText, { color: theme.textPrimary }]}>
+                Invested at cost •{' '}
+                {hideBalance ? `${currency} ••••` : formatPaise(investedCostPaise, currency)}
+                {blockedMandatePaise > 0 && !hideBalance
+                  ? ` (${formatPaise(blockedMandatePaise, currency)} IPO blocked)`
+                  : ''}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
@@ -727,6 +744,7 @@ export function HomeScreen({
                         <Text style={[styles.txnMeta, { color: theme.textSecondary }]}>
                           {cat?.name ?? 'Other'} • {t.paymentMode} • {t.date}
                           {formatTime(t.createdAt) ? ` • ${formatTime(t.createdAt)}` : ''}
+                          {t.splitExpenseId ? ' • Split' : ''}
                         </Text>
                       </View>
                     </View>
@@ -744,6 +762,56 @@ export function HomeScreen({
               })}
             </View>
           )}
+        </View>
+
+        {/* More Actions */}
+        <View
+          style={[
+            styles.innerCard,
+            { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+          ]}
+        >
+          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+            More actions
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Pressable
+              onPress={onOpenAccounts}
+              style={[
+                styles.quickActionBtn,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <Ionicons name="swap-horizontal-outline" size={15} color={theme.mainComp} />
+              <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+                Transfer
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={onOpenPending}
+              style={[
+                styles.quickActionBtn,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <Ionicons name="return-down-back-outline" size={15} color={theme.income} />
+              <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+                Review
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={onOpenKhata}
+              style={[
+                styles.quickActionBtn,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <Ionicons name="cash-outline" size={15} color={theme.mainComp} />
+              <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
+                Loans
+              </Text>
+            </Pressable>
+          </View>
         </View>
       </Animated.View>
     </View>

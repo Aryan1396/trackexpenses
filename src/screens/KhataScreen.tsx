@@ -15,18 +15,35 @@ import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatPaise, toPaise } from '../domain/money';
 import { calculateSplitBreakdown, SplitMethod } from '../domain/splitting';
+import {
+  buildShareInviteMessage,
+  formatPublicCode,
+  generatePublicCode,
+  normalizeHandle,
+  parseTrackerQrOrLink,
+} from '../domain/identity';
 import { formatTime, sanitizeAmountInput } from '../utils/format';
 
 interface KhataScreenProps {
   theme: ThemePalette;
   currency: string;
   workspaceId: number;
+  userName?: string;
+  userHandle?: string;
+  publicCode?: string;
   people: KhataPerson[];
   groups?: SplitGroup[];
   categories?: Category[];
   accounts?: Account[];
   onLoadEntries: (personId: number) => Promise<KhataEntry[]>;
-  onAddPerson: (input: { workspaceId: number; name: string; phone?: string }) => Promise<KhataPerson>;
+  onAddPerson: (input: {
+    workspaceId: number;
+    name: string;
+    phone?: string;
+    handle?: string;
+    publicCode?: string;
+    isGuest?: boolean;
+  }) => Promise<KhataPerson>;
   onAddEntry: (input: {
     workspaceId: number;
     personId: number;
@@ -50,6 +67,7 @@ interface KhataScreenProps {
     paymentMode: PaymentMode;
     accountId?: number | null;
   }) => Promise<void>;
+  onUpdateIdentity?: (input: { userHandle: string; publicCode: string }) => Promise<void>;
   onBack: () => void;
 }
 
@@ -57,6 +75,9 @@ export function KhataScreen({
   theme,
   currency,
   workspaceId,
+  userName = 'You',
+  userHandle = '',
+  publicCode = '',
   people,
   groups = [],
   categories = [],
@@ -66,6 +87,7 @@ export function KhataScreen({
   onAddEntry,
   onCreateGroup,
   onRecordSplit,
+  onUpdateIdentity,
   onBack,
 }: KhataScreenProps) {
   const [filter, setFilter] = useState<'all' | 'active' | 'settled'>('all');
@@ -93,6 +115,16 @@ export function KhataScreen({
   const [addPersonModal, setAddPersonModal] = useState(false);
   const [personName, setPersonName] = useState('');
   const [personPhone, setPersonPhone] = useState('');
+  const [personIdInput, setPersonIdInput] = useState('');
+  const [personError, setPersonError] = useState('');
+
+  const [qrModal, setQrModal] = useState(false);
+  const [handleInput, setHandleInput] = useState(userHandle);
+  const [handleError, setHandleError] = useState('');
+  const [sharePreviewOpen, setSharePreviewOpen] = useState(false);
+  const [lendBorrowModal, setLendBorrowModal] = useState(false);
+
+  const effectivePublicCode = publicCode || generatePublicCode();
 
   const [entryModal, setEntryModal] = useState<KhataDirection | null>(null);
   const [entryAmt, setEntryAmt] = useState('');
@@ -428,52 +460,33 @@ export function KhataScreen({
   return (
     <View style={styles.container}>
       <View style={styles.topHeader}>
-        <Pressable
-          onPress={onBack}
-          style={[
-            styles.backBtn,
-            { backgroundColor: theme.bgCard, borderColor: theme.border },
-          ]}
-        >
-          <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
-          <Text style={[styles.backText, { color: theme.textPrimary }]}>Home</Text>
-        </Pressable>
         <View style={styles.rowBetween}>
-          <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>My Khata</Text>
+          <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>Split</Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            {people.length > 0 && onRecordSplit && (
-              <Pressable
-                onPress={() => {
-                  setSplitSelectedIds([]);
-                  setSplitMethod('equal');
-                  setSplitValues({});
-                  setSplitError('');
-                  setSplitTitle('');
-                  setSplitAmt('');
-                  setSplitModal(true);
-                }}
-                style={[
-                  styles.shareBtn,
-                  { backgroundColor: theme.bgCard, borderColor: theme.border },
-                ]}
-              >
-                <Ionicons name="git-branch-outline" size={14} color={theme.mainComp} />
-                <Text style={[styles.addBtnText, { color: theme.mainComp }]}>
-                  Split Bill
-                </Text>
-              </Pressable>
-            )}
             <Pressable
-              onPress={() => setAddPersonModal(true)}
+              onPress={() => {
+                setHandleInput(userHandle);
+                setHandleError('');
+                setSharePreviewOpen(false);
+                setQrModal(true);
+              }}
               style={[
-                styles.addBtn,
-                { backgroundColor: theme.mainComp },
+                styles.backBtn,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
               ]}
             >
-              <Ionicons name="person-add-outline" size={14} color={theme.mainCompText} />
-              <Text style={[styles.addBtnText, { color: theme.mainCompText }]}>
-                Add Person
-              </Text>
+              <Ionicons name="qr-code-outline" size={15} color={theme.mainComp} />
+              <Text style={[styles.backText, { color: theme.mainComp }]}>My QR</Text>
+            </Pressable>
+            <Pressable
+              onPress={onBack}
+              style={[
+                styles.backBtn,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
+              <Text style={[styles.backText, { color: theme.textPrimary }]}>Home</Text>
             </Pressable>
           </View>
         </View>
@@ -489,7 +502,7 @@ export function KhataScreen({
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
             <Text style={[styles.allocLbl, { color: theme.heroSub }]}>
-              You will receive
+              Friends owe you
             </Text>
             <Text style={[styles.allocVal, { color: '#8EE2B7' }]}>
               {formatPaise(totalReceivePaise, currency)}
@@ -497,7 +510,7 @@ export function KhataScreen({
           </View>
           <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
             <Text style={[styles.allocLbl, { color: theme.heroSub }]}>
-              You will pay
+              You owe
             </Text>
             <Text style={[styles.allocVal, { color: '#FFA6A8' }]}>
               {formatPaise(totalPayPaise, currency)}
@@ -505,6 +518,71 @@ export function KhataScreen({
           </View>
         </View>
       </View>
+
+      {/* Equal-width Primary Split Actions */}
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        {people.length > 0 && onRecordSplit && (
+          <Pressable
+            onPress={() => {
+              setSplitSelectedIds([]);
+              setSplitMethod('equal');
+              setSplitValues({});
+              setSplitError('');
+              setSplitTitle('');
+              setSplitAmt('');
+              setSplitModal(true);
+            }}
+            style={[
+              styles.addBtn,
+              { flex: 1, justifyContent: 'center', paddingVertical: 11, backgroundColor: theme.mainComp },
+            ]}
+          >
+            <Ionicons name="git-branch-outline" size={15} color={theme.mainCompText} />
+            <Text style={[styles.addBtnText, { color: theme.mainCompText }]}>
+              Split a bill
+            </Text>
+          </Pressable>
+        )}
+        <Pressable
+          onPress={() => setAddPersonModal(true)}
+          style={[
+            styles.addBtn,
+            {
+              flex: 1,
+              justifyContent: 'center',
+              paddingVertical: 11,
+              backgroundColor: theme.bgCard,
+              borderWidth: 1,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <Ionicons name="person-add-outline" size={15} color={theme.textPrimary} />
+          <Text style={[styles.addBtnText, { color: theme.textPrimary }]}>
+            Add friend
+          </Text>
+        </Pressable>
+      </View>
+
+      {people.length > 0 && (
+        <Pressable
+          onPress={() => setLendBorrowModal(true)}
+          style={[
+            styles.secondaryActionRow,
+            { backgroundColor: theme.bgCard, borderColor: theme.border },
+          ]}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Ionicons name="swap-horizontal-outline" size={16} color={theme.mainComp} />
+            <Text style={[styles.secondaryActionText, { color: theme.textPrimary }]}>
+              Lend or borrow
+            </Text>
+          </View>
+          <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+            Record 1-on-1 loan →
+          </Text>
+        </Pressable>
+      )}
 
       <TextInput
         value={search}
@@ -550,51 +628,97 @@ export function KhataScreen({
       >
         {filteredPeople.length === 0 ? (
           <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-            No people yet. Tap "Add Person" to track money lent or borrowed.
+            No friends yet. Tap "Add friend" to track bills, loans, or repayments.
           </Text>
         ) : (
-          filteredPeople.map((p, idx) => (
-            <Pressable
-              key={p.id}
-              onPress={() => openPerson(p)}
-              style={[
-                styles.itemRow,
-                idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
-              ]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
-                  {p.name}
-                </Text>
-                <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-                  {p.netBalancePaise > 0
-                    ? 'You will receive'
-                    : p.netBalancePaise < 0
-                    ? 'You will pay'
-                    : 'Settled'}
-                </Text>
-              </View>
-              <Text
+          filteredPeople.map((p, idx) => {
+            const initial = (p.name.trim()[0] || '?').toUpperCase();
+            const identityLabel = p.handle
+              ? `@${p.handle}`
+              : p.publicCode
+              ? `ID ${formatPublicCode(p.publicCode)}`
+              : 'Guest';
+            return (
+              <Pressable
+                key={p.id}
+                onPress={() => openPerson(p)}
                 style={[
-                  styles.itemAmt,
-                  {
-                    color:
-                      p.netBalancePaise > 0
-                        ? theme.income
-                        : p.netBalancePaise < 0
-                        ? theme.expense
-                        : theme.textSecondary,
-                  },
+                  styles.itemRow,
+                  idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
                 ]}
               >
-                {formatPaise(Math.abs(p.netBalancePaise), currency)}
-              </Text>
-            </Pressable>
-          ))
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <View
+                    style={[
+                      styles.avatarCircle,
+                      { backgroundColor: `${theme.mainComp}18`, borderColor: theme.border },
+                    ]}
+                  >
+                    <Text style={[styles.avatarText, { color: theme.mainComp }]}>
+                      {initial}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                        {p.name}
+                      </Text>
+                      <View
+                        style={[
+                          styles.idBadge,
+                          {
+                            backgroundColor: p.handle || p.publicCode
+                              ? `${theme.mainComp}16`
+                              : theme.bgSubtle,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.idBadgeText,
+                            {
+                              color:
+                                p.handle || p.publicCode
+                                  ? theme.mainComp
+                                  : theme.textSecondary,
+                            },
+                          ]}
+                        >
+                          {identityLabel}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                      {p.netBalancePaise > 0
+                        ? 'Owes you'
+                        : p.netBalancePaise < 0
+                        ? 'You owe'
+                        : 'Settled'}
+                    </Text>
+                  </View>
+                </View>
+                <Text
+                  style={[
+                    styles.itemAmt,
+                    {
+                      color:
+                        p.netBalancePaise > 0
+                          ? theme.income
+                          : p.netBalancePaise < 0
+                          ? theme.expense
+                          : theme.textSecondary,
+                    },
+                  ]}
+                >
+                  {formatPaise(Math.abs(p.netBalancePaise), currency)}
+                </Text>
+              </Pressable>
+            );
+          })
         )}
       </View>
 
-      {/* Add Person Modal */}
+      {/* Add Friend Modal */}
       <Modal
         visible={addPersonModal}
         transparent
@@ -609,13 +733,30 @@ export function KhataScreen({
             ]}
           >
             <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
-              Add Person to Khata
+              Add Friend or Guest
             </Text>
             <TextInput
               value={personName}
-              onChangeText={setPersonName}
+              onChangeText={(t) => {
+                setPersonName(t);
+                setPersonError('');
+              }}
               autoFocus
-              placeholder="Name (e.g. Rahul Patel)"
+              placeholder="Display name (e.g. Rahul Patel)"
+              placeholderTextColor={theme.textSecondary}
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+              ]}
+            />
+            <TextInput
+              value={personIdInput}
+              onChangeText={(t) => {
+                setPersonIdInput(t);
+                setPersonError('');
+              }}
+              autoCapitalize="none"
+              placeholder="@handle, 8-digit Tracker ID, or leave blank for Guest"
               placeholderTextColor={theme.textSecondary}
               style={[
                 styles.input,
@@ -626,38 +767,283 @@ export function KhataScreen({
               value={personPhone}
               onChangeText={setPersonPhone}
               keyboardType="phone-pad"
-              placeholder="Phone number (optional)"
+              placeholder="Phone note (optional)"
               placeholderTextColor={theme.textSecondary}
               style={[
                 styles.input,
                 { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
               ]}
             />
+            {personError ? (
+              <Text style={[styles.errorText, { color: theme.expense }]}>
+                {personError}
+              </Text>
+            ) : null}
             <View style={styles.modalActions}>
               <Pressable
-                onPress={() => setAddPersonModal(false)}
+                onPress={() => {
+                  setPersonError('');
+                  setAddPersonModal(false);
+                }}
                 style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
               >
                 <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
               </Pressable>
               <Pressable
                 onPress={async () => {
-                  if (!personName.trim()) return;
+                  if (!personName.trim()) {
+                    setPersonError('Enter a name first.');
+                    return;
+                  }
+                  let handle = '';
+                  let code = '';
+                  let isGuest = true;
+                  if (personIdInput.trim()) {
+                    const parsed = parseTrackerQrOrLink(personIdInput);
+                    if (parsed.kind === 'upi_rejected' || parsed.kind === 'invalid') {
+                      setPersonError(parsed.message);
+                      return;
+                    }
+                    if (parsed.kind === 'tracker_handle') {
+                      handle = parsed.handle;
+                      isGuest = false;
+                    } else if (parsed.kind === 'tracker_code') {
+                      code = parsed.publicCode;
+                      isGuest = false;
+                    }
+                  }
                   const created = await onAddPerson({
                     workspaceId,
                     name: personName.trim(),
                     phone: personPhone.trim(),
+                    handle,
+                    publicCode: code,
+                    isGuest,
                   });
                   setPersonName('');
                   setPersonPhone('');
+                  setPersonIdInput('');
+                  setPersonError('');
                   setAddPersonModal(false);
                   openPerson(created);
                 }}
                 style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
               >
-                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Add</Text>
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                  {personIdInput.trim() ? 'Add Friend' : 'Add Guest'}
+                </Text>
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* My QR & Identity Modal */}
+      <Modal
+        visible={qrModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setQrModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.bgCard, borderColor: theme.border },
+            ]}
+          >
+            <View style={styles.rowBetween}>
+              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                My Tracker ID & QR
+              </Text>
+              <Pressable onPress={() => setQrModal(false)} hitSlop={8}>
+                <Ionicons name="close" size={20} color={theme.textSecondary} />
+              </Pressable>
+            </View>
+
+            <View
+              style={[
+                styles.qrCard,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+              ]}
+            >
+              <View style={[styles.qrIconBox, { backgroundColor: '#FFFFFF', borderColor: theme.border }]}>
+                <Ionicons name="qr-code" size={76} color="#181411" />
+              </View>
+              <Text style={[styles.itemTitle, { color: theme.textPrimary, fontSize: 16 }]}>
+                {userName}
+              </Text>
+              <Text style={[styles.itemSub, { color: theme.mainComp, fontFamily: FONTS.extraBold }]}>
+                {userHandle ? `@${userHandle}` : 'No @handle claimed yet'} • ID {formatPublicCode(effectivePublicCode)}
+              </Text>
+              <Text style={[styles.itemSub, { color: theme.textSecondary, textAlign: 'center' }]}>
+                Share your Tracker ID so friends can find you. Never used for UPI payments.
+              </Text>
+            </View>
+
+            {onUpdateIdentity && (
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                  CLAIM OR UPDATE @HANDLE
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    value={handleInput}
+                    onChangeText={(t) => {
+                      setHandleInput(t);
+                      setHandleError('');
+                    }}
+                    autoCapitalize="none"
+                    placeholder="@yourhandle"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.input,
+                      { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={async () => {
+                      const norm = normalizeHandle(handleInput);
+                      if (!norm.ok) {
+                        setHandleError(norm.error ?? 'Invalid handle.');
+                        return;
+                      }
+                      await onUpdateIdentity({
+                        userHandle: norm.handle,
+                        publicCode: effectivePublicCode,
+                      });
+                      setHandleInput(norm.handle);
+                      setHandleError('');
+                    }}
+                    style={[
+                      styles.saveHandleBtn,
+                      { backgroundColor: theme.mainComp },
+                    ]}
+                  >
+                    <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                      Save
+                    </Text>
+                  </Pressable>
+                </View>
+                {handleError ? (
+                  <Text style={[styles.errorText, { color: theme.expense }]}>
+                    {handleError}
+                  </Text>
+                ) : null}
+              </View>
+            )}
+
+            {sharePreviewOpen ? (
+              <View
+                style={[
+                  styles.sharePreviewBox,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                  SHARE PREVIEW (NO PRIVATE AMOUNTS)
+                </Text>
+                <Text style={[styles.itemSub, { color: theme.textPrimary }]}>
+                  {buildShareInviteMessage({
+                    inviterName: userName,
+                    handle: userHandle || handleInput.replace(/^@+/, ''),
+                    publicCode: effectivePublicCode,
+                  })}
+                </Text>
+                <View style={styles.modalActions}>
+                  <Pressable
+                    onPress={() => setSharePreviewOpen(false)}
+                    style={[styles.modalBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+                  >
+                    <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Back</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={async () => {
+                      await Share.share({
+                        message: buildShareInviteMessage({
+                          inviterName: userName,
+                          handle: userHandle || handleInput.replace(/^@+/, ''),
+                          publicCode: effectivePublicCode,
+                        }),
+                      }).catch(() => {});
+                    }}
+                    style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+                  >
+                    <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                      Open Share Sheet
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <Pressable
+                onPress={() => setSharePreviewOpen(true)}
+                style={[
+                  styles.modalBtn,
+                  { backgroundColor: theme.mainComp, borderColor: theme.mainComp, flex: 0 },
+                ]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                  Share invite link
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Lend or Borrow Friend Picker Modal */}
+      <Modal
+        visible={lendBorrowModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLendBorrowModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.bgCard, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              Lend or Borrow
+            </Text>
+            <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+              Pick a friend to record a loan, borrowing, or repayment.
+            </Text>
+            <ScrollView style={{ maxHeight: 260 }} contentContainerStyle={{ gap: 8 }}>
+              {people.map((p) => (
+                <Pressable
+                  key={`lb-${p.id}`}
+                  onPress={() => {
+                    setLendBorrowModal(false);
+                    openPerson(p);
+                  }}
+                  style={[
+                    styles.itemRow,
+                    {
+                      backgroundColor: theme.bgSubtle,
+                      borderRadius: 14,
+                      paddingHorizontal: 12,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                    {p.name}
+                  </Text>
+                  <Text style={[styles.itemSub, { color: theme.mainComp }]}>
+                    Open →
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <Pressable
+              onPress={() => setLendBorrowModal(false)}
+              style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border, flex: 0 }]}
+            >
+              <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Close</Text>
+            </Pressable>
           </View>
         </View>
       </Modal>
@@ -1249,4 +1635,53 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalBtnText: { fontSize: 13, fontFamily: FONTS.bold },
+  secondaryActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  secondaryActionText: { fontSize: 13, fontFamily: FONTS.bold },
+  avatarCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { fontSize: 14, fontFamily: FONTS.extraBold },
+  idBadge: {
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  idBadgeText: { fontSize: 10, fontFamily: FONTS.bold },
+  errorText: { fontSize: 12, fontFamily: FONTS.bold },
+  qrCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 16,
+    alignItems: 'center',
+    gap: 8,
+  },
+  qrIconBox: {
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  saveHandleBtn: {
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+  },
+  sharePreviewBox: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+  },
 });

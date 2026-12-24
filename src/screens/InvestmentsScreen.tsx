@@ -1,0 +1,867 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import {
+  Account,
+  InvestmentDisposal,
+  InvestmentLot,
+  InvestmentMandate,
+} from '../types';
+import { ThemePalette } from '../theme/colors';
+import { FONTS } from '../theme/fonts';
+import { formatPaise } from '../domain/money';
+import { summarizePortfolio } from '../domain/investments';
+import { sanitizeAmountInput } from '../utils/format';
+
+interface InvestmentsScreenProps {
+  theme: ThemePalette;
+  currency: string;
+  workspaceId: number;
+  accounts: Account[];
+  mandates: InvestmentMandate[];
+  lots: InvestmentLot[];
+  disposals: InvestmentDisposal[];
+  brokerCashPaise: number;
+  onApplyIpo: (input: {
+    workspaceId: number;
+    symbol: string;
+    broker?: string;
+    accountId: number | null;
+    blockedRupees: number;
+  }) => Promise<void>;
+  onUpdateAllotment: (input: {
+    mandateId: number;
+    allottedRupees: number;
+    unitsAllotted: number;
+  }) => Promise<void>;
+  onBuyLot: (input: {
+    workspaceId: number;
+    symbol: string;
+    broker?: string;
+    units: number;
+    totalCostRupees: number;
+    feesRupees?: number;
+    fundingSource: 'bank' | 'broker_cash';
+    accountId?: number | null;
+  }) => Promise<void>;
+  onSellUnits: (input: {
+    workspaceId: number;
+    symbol: string;
+    unitsToSell: number;
+    grossProceedsRupees: number;
+    sellFeesRupees?: number;
+  }) => Promise<void>;
+  onTransferBrokerCash: (input: {
+    workspaceId: number;
+    direction: 'deposit' | 'withdraw';
+    amountRupees: number;
+    accountId: number;
+    broker?: string;
+  }) => Promise<void>;
+  onBack: () => void;
+}
+
+export function InvestmentsScreen({
+  theme,
+  currency,
+  workspaceId,
+  accounts,
+  mandates,
+  lots,
+  disposals,
+  brokerCashPaise,
+  onApplyIpo,
+  onUpdateAllotment,
+  onBuyLot,
+  onSellUnits,
+  onTransferBrokerCash,
+  onBack,
+}: InvestmentsScreenProps) {
+  const bankAccounts = useMemo(
+    () => accounts.filter((a) => !a.isArchived && a.kind !== 'credit_card'),
+    [accounts]
+  );
+  const defaultAccountId = bankAccounts[0]?.id ?? null;
+
+  const summary = useMemo(
+    () => summarizePortfolio({ lots, mandates, disposals, brokerCashPaise }),
+    [lots, mandates, disposals, brokerCashPaise]
+  );
+
+  const activeMandates = useMemo(
+    () => mandates.filter((m) => m.status === 'blocked'),
+    [mandates]
+  );
+  const activeLots = useMemo(
+    () => lots.filter((l) => l.remainingUnits > 0),
+    [lots]
+  );
+  const activeSymbols = useMemo(
+    () => Array.from(new Set(activeLots.map((l) => l.symbol))),
+    [activeLots]
+  );
+
+  const [ipoModal, setIpoModal] = useState(false);
+  const [ipoSymbol, setIpoSymbol] = useState('');
+  const [ipoBroker, setIpoBroker] = useState('Groww');
+  const [ipoAmount, setIpoAmount] = useState('');
+  const [ipoAccountId, setIpoAccountId] = useState<number | null>(defaultAccountId);
+
+  const [allotMandate, setAllotMandate] = useState<InvestmentMandate | null>(null);
+  const [allotAmount, setAllotAmount] = useState('');
+  const [allotUnits, setAllotUnits] = useState('');
+
+  const [buyModal, setBuyModal] = useState(false);
+  const [buySymbol, setBuySymbol] = useState('');
+  const [buyBroker, setBuyBroker] = useState('Groww');
+  const [buyUnits, setBuyUnits] = useState('');
+  const [buyCost, setBuyCost] = useState('');
+  const [buyFees, setBuyFees] = useState('');
+  const [buySource, setBuySource] = useState<'bank' | 'broker_cash'>('bank');
+  const [buyAccountId, setBuyAccountId] = useState<number | null>(defaultAccountId);
+
+  const [sellModal, setSellModal] = useState(false);
+  const [sellSymbol, setSellSymbol] = useState('');
+  const [sellUnits, setSellUnits] = useState('');
+  const [sellProceeds, setSellProceeds] = useState('');
+  const [sellFees, setSellFees] = useState('');
+
+  const [cashModal, setCashModal] = useState(false);
+  const [cashDir, setCashDir] = useState<'deposit' | 'withdraw'>('deposit');
+  const [cashAmt, setCashAmt] = useState('');
+  const [cashAccountId, setCashAccountId] = useState<number | null>(defaultAccountId);
+
+  const [errorMsg, setErrorMsg] = useState('');
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.rowBetween}>
+        <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>Investments</Text>
+        <Pressable
+          onPress={onBack}
+          style={[
+            styles.backBtn,
+            { backgroundColor: theme.bgCard, borderColor: theme.border },
+          ]}
+        >
+          <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
+          <Text style={[styles.backText, { color: theme.textPrimary }]}>Home</Text>
+        </Pressable>
+      </View>
+
+      {/* Portfolio Hero */}
+      <View
+        style={[
+          styles.heroCard,
+          { backgroundColor: theme.heroBg, borderColor: theme.heroOutline },
+        ]}
+      >
+        <Text style={[styles.heroLabel, { color: theme.heroSub }]}>
+          INVESTED AT COST ({summary.activeUnits} UNITS)
+        </Text>
+        <Text style={[styles.heroAmount, { color: theme.heroText }]}>
+          {formatPaise(summary.totalInvestedCostPaise, currency)}
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+          <View style={[styles.statBox, { backgroundColor: theme.heroChip }]}>
+            <Text style={[styles.statLbl, { color: theme.heroSub }]}>IPO Blocked</Text>
+            <Text style={[styles.statVal, { color: theme.heroText }]}>
+              {formatPaise(summary.activeBlockedPaise, currency)}
+            </Text>
+          </View>
+          <View style={[styles.statBox, { backgroundColor: theme.heroChip }]}>
+            <Text style={[styles.statLbl, { color: theme.heroSub }]}>Broker Cash</Text>
+            <Text style={[styles.statVal, { color: theme.heroText }]}>
+              {formatPaise(summary.brokerCashPaise, currency)}
+            </Text>
+          </View>
+          <View style={[styles.statBox, { backgroundColor: theme.heroChip }]}>
+            <Text style={[styles.statLbl, { color: theme.heroSub }]}>Realised P&L</Text>
+            <Text
+              style={[
+                styles.statVal,
+                {
+                  color:
+                    summary.realisedGainPaise > 0
+                      ? '#8EE2B7'
+                      : summary.realisedGainPaise < 0
+                      ? '#FFA6A8'
+                      : theme.heroText,
+                },
+              ]}
+            >
+              {summary.realisedGainPaise > 0 ? '+' : ''}
+              {formatPaise(summary.realisedGainPaise, currency)}
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      {/* Action Buttons */}
+      <View style={styles.actionsRow}>
+        <Pressable
+          onPress={() => {
+            setErrorMsg('');
+            setIpoSymbol('');
+            setIpoAmount('');
+            setIpoAccountId(defaultAccountId);
+            setIpoModal(true);
+          }}
+          style={[styles.actionBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+        >
+          <Ionicons name="lock-closed-outline" size={16} color={theme.mainComp} />
+          <Text style={[styles.actionText, { color: theme.textPrimary }]}>Apply IPO</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            setErrorMsg('');
+            setBuySymbol('');
+            setBuyUnits('');
+            setBuyCost('');
+            setBuyFees('');
+            setBuyAccountId(defaultAccountId);
+            setBuyModal(true);
+          }}
+          style={[styles.actionBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+        >
+          <Ionicons name="add-circle-outline" size={16} color={theme.mainCompText} />
+          <Text style={[styles.actionText, { color: theme.mainCompText }]}>Buy</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            setErrorMsg('');
+            setSellSymbol(activeSymbols[0] ?? '');
+            setSellUnits('');
+            setSellProceeds('');
+            setSellFees('');
+            setSellModal(true);
+          }}
+          style={[styles.actionBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+        >
+          <Ionicons name="trending-up-outline" size={16} color={theme.income} />
+          <Text style={[styles.actionText, { color: theme.textPrimary }]}>Sell</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            setErrorMsg('');
+            setCashAmt('');
+            setCashAccountId(defaultAccountId);
+            setCashModal(true);
+          }}
+          style={[styles.actionBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+        >
+          <Ionicons name="swap-horizontal-outline" size={16} color={theme.mainComp} />
+          <Text style={[styles.actionText, { color: theme.textPrimary }]}>Cash</Text>
+        </Pressable>
+      </View>
+
+      {/* Active IPO Mandates */}
+      {activeMandates.length > 0 && (
+        <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+            IPO Mandates (Blocked)
+          </Text>
+          {activeMandates.map((m, idx) => (
+            <View
+              key={m.id}
+              style={[
+                styles.itemRow,
+                idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+              ]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                  {m.symbol} • {m.broker}
+                </Text>
+                <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                  Blocked {formatPaise(m.blockedPaise, currency)}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  setErrorMsg('');
+                  setAllotMandate(m);
+                  setAllotAmount(String(m.blockedPaise / 100));
+                  setAllotUnits('');
+                }}
+                style={[styles.smallBtn, { backgroundColor: theme.mainComp }]}
+              >
+                <Text style={[styles.smallBtnText, { color: theme.mainCompText }]}>
+                  Allotment
+                </Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {/* Active Holdings */}
+      <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+        <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+          Holdings ({activeLots.length})
+        </Text>
+        {activeLots.length === 0 ? (
+          <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+            No active holdings. Use Buy or Apply IPO above to track investments at cost.
+          </Text>
+        ) : (
+          activeLots.map((lot, idx) => (
+            <View
+              key={lot.id}
+              style={[
+                styles.itemRow,
+                idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+              ]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                  {lot.symbol} ({lot.remainingUnits} units)
+                </Text>
+                <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                  {lot.origin.toUpperCase()} • {lot.broker} • {lot.tradeDate}
+                </Text>
+              </View>
+              <Text style={[styles.itemAmt, { color: theme.textPrimary }]}>
+                {formatPaise(lot.remainingCostPaise, currency)}
+              </Text>
+            </View>
+          ))
+        )}
+      </View>
+
+      {/* Realised Disposals */}
+      {disposals.length > 0 && (
+        <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+            Realised Sales ({disposals.length})
+          </Text>
+          {disposals.map((d, idx) => (
+            <View
+              key={d.id}
+              style={[
+                styles.itemRow,
+                idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+              ]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                  Sold {d.unitsSold} {d.symbol}
+                </Text>
+                <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                  Proceeds {formatPaise(d.netProceedsPaise, currency)} • Cost{' '}
+                  {formatPaise(d.costReleasedPaise, currency)}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.itemAmt,
+                  { color: d.realisedGainPaise >= 0 ? theme.income : theme.expense },
+                ]}
+              >
+                {d.realisedGainPaise >= 0 ? '+' : ''}
+                {formatPaise(d.realisedGainPaise, currency)}
+              </Text>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {/* Apply IPO Modal */}
+      <Modal visible={ipoModal} transparent animationType="fade" onRequestClose={() => setIpoModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Apply for IPO (Mandate Block)</Text>
+            <TextInput
+              value={ipoSymbol}
+              onChangeText={setIpoSymbol}
+              autoCapitalize="characters"
+              placeholder="Symbol (e.g. SWIGGY)"
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            <TextInput
+              value={ipoAmount}
+              onChangeText={(t) => setIpoAmount(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Blocked amount (${currency})`}
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            <TextInput
+              value={ipoBroker}
+              onChangeText={setIpoBroker}
+              placeholder="Broker (e.g. Groww, Zerodha)"
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            {bankAccounts.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {bankAccounts.map((acc) => (
+                  <Pressable
+                    key={`ipo-acc-${acc.id}`}
+                    onPress={() => setIpoAccountId(acc.id)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: ipoAccountId === acc.id ? theme.mainComp : theme.bgSubtle,
+                        borderColor: ipoAccountId === acc.id ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: ipoAccountId === acc.id ? theme.mainCompText : theme.textPrimary }}>
+                      {acc.name}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+            {errorMsg ? <Text style={[styles.errorText, { color: theme.expense }]}>{errorMsg}</Text> : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setIpoModal(false)} style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  try {
+                    await onApplyIpo({
+                      workspaceId,
+                      symbol: ipoSymbol,
+                      broker: ipoBroker,
+                      accountId: ipoAccountId,
+                      blockedRupees: parseFloat(ipoAmount) || 0,
+                    });
+                    setIpoModal(false);
+                  } catch (e: any) {
+                    setErrorMsg(e?.message || 'Failed to block IPO mandate.');
+                  }
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Block Mandate</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Update IPO Allotment Modal */}
+      <Modal visible={Boolean(allotMandate)} transparent animationType="fade" onRequestClose={() => setAllotMandate(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              Update Allotment • {allotMandate?.symbol}
+            </Text>
+            <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+              Enter 0 amount & units to release full mandate without allotment.
+            </Text>
+            <TextInput
+              value={allotAmount}
+              onChangeText={(t) => setAllotAmount(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Allotted amount (${currency})`}
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            <TextInput
+              value={allotUnits}
+              onChangeText={(t) => setAllotUnits(t.replace(/\D/g, ''))}
+              keyboardType="numeric"
+              placeholder="Allotted units (e.g. 38)"
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            {errorMsg ? <Text style={[styles.errorText, { color: theme.expense }]}>{errorMsg}</Text> : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setAllotMandate(null)} style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  if (!allotMandate) return;
+                  try {
+                    await onUpdateAllotment({
+                      mandateId: allotMandate.id,
+                      allottedRupees: parseFloat(allotAmount) || 0,
+                      unitsAllotted: parseInt(allotUnits, 10) || 0,
+                    });
+                    setAllotMandate(null);
+                  } catch (e: any) {
+                    setErrorMsg(e?.message || 'Failed to update allotment.');
+                  }
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Confirm</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Buy Lot Modal */}
+      <Modal visible={buyModal} transparent animationType="fade" onRequestClose={() => setBuyModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Buy Investment</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {(['bank', 'broker_cash'] as const).map((src) => (
+                <Pressable
+                  key={src}
+                  onPress={() => setBuySource(src)}
+                  style={[
+                    styles.chip,
+                    {
+                      flex: 1,
+                      alignItems: 'center',
+                      backgroundColor: buySource === src ? theme.mainComp : theme.bgSubtle,
+                      borderColor: buySource === src ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: buySource === src ? theme.mainCompText : theme.textPrimary }}>
+                    {src === 'bank' ? 'From Bank' : 'From Broker Cash'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              value={buySymbol}
+              onChangeText={setBuySymbol}
+              autoCapitalize="characters"
+              placeholder="Symbol (e.g. NIFTYBEES, TCS)"
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput
+                value={buyUnits}
+                onChangeText={(t) => setBuyUnits(t.replace(/\D/g, ''))}
+                keyboardType="numeric"
+                placeholder="Units"
+                placeholderTextColor={theme.textSecondary}
+                style={[styles.input, { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+              />
+              <TextInput
+                value={buyCost}
+                onChangeText={(t) => setBuyCost(sanitizeAmountInput(t))}
+                keyboardType="numeric"
+                placeholder={`Total (${currency})`}
+                placeholderTextColor={theme.textSecondary}
+                style={[styles.input, { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+              />
+            </View>
+            <TextInput
+              value={buyFees}
+              onChangeText={(t) => setBuyFees(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Brokerage & taxes (${currency}, optional)`}
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            {buySource === 'bank' && bankAccounts.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {bankAccounts.map((acc) => (
+                  <Pressable
+                    key={`buy-acc-${acc.id}`}
+                    onPress={() => setBuyAccountId(acc.id)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: buyAccountId === acc.id ? theme.mainComp : theme.bgSubtle,
+                        borderColor: buyAccountId === acc.id ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: buyAccountId === acc.id ? theme.mainCompText : theme.textPrimary }}>
+                      {acc.name}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+            {errorMsg ? <Text style={[styles.errorText, { color: theme.expense }]}>{errorMsg}</Text> : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setBuyModal(false)} style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  try {
+                    await onBuyLot({
+                      workspaceId,
+                      symbol: buySymbol,
+                      broker: buyBroker,
+                      units: parseInt(buyUnits, 10) || 0,
+                      totalCostRupees: parseFloat(buyCost) || 0,
+                      feesRupees: parseFloat(buyFees) || 0,
+                      fundingSource: buySource,
+                      accountId: buyAccountId,
+                    });
+                    setBuyModal(false);
+                  } catch (e: any) {
+                    setErrorMsg(e?.message || 'Failed to record purchase.');
+                  }
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Buy</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Sell Units Modal */}
+      <Modal visible={sellModal} transparent animationType="fade" onRequestClose={() => setSellModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Sell Holding (FIFO)</Text>
+            {activeSymbols.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {activeSymbols.map((sym) => (
+                  <Pressable
+                    key={`sym-${sym}`}
+                    onPress={() => setSellSymbol(sym)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: sellSymbol === sym ? theme.mainComp : theme.bgSubtle,
+                        borderColor: sellSymbol === sym ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: sellSymbol === sym ? theme.mainCompText : theme.textPrimary }}>
+                      {sym}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+            <TextInput
+              value={sellUnits}
+              onChangeText={(t) => setSellUnits(t.replace(/\D/g, ''))}
+              keyboardType="numeric"
+              placeholder="Units to sell"
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            <TextInput
+              value={sellProceeds}
+              onChangeText={(t) => setSellProceeds(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Gross sale proceeds (${currency})`}
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            <TextInput
+              value={sellFees}
+              onChangeText={(t) => setSellFees(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Sell fees / STT (${currency}, optional)`}
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            {errorMsg ? <Text style={[styles.errorText, { color: theme.expense }]}>{errorMsg}</Text> : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setSellModal(false)} style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  try {
+                    await onSellUnits({
+                      workspaceId,
+                      symbol: sellSymbol,
+                      unitsToSell: parseInt(sellUnits, 10) || 0,
+                      grossProceedsRupees: parseFloat(sellProceeds) || 0,
+                      sellFeesRupees: parseFloat(sellFees) || 0,
+                    });
+                    setSellModal(false);
+                  } catch (e: any) {
+                    setErrorMsg(e?.message || 'Failed to record sale.');
+                  }
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Confirm Sale</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Broker Cash Transfer Modal */}
+      <Modal visible={cashModal} transparent animationType="fade" onRequestClose={() => setCashModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Broker Cash Transfer</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {(['deposit', 'withdraw'] as const).map((dir) => (
+                <Pressable
+                  key={dir}
+                  onPress={() => setCashDir(dir)}
+                  style={[
+                    styles.chip,
+                    {
+                      flex: 1,
+                      alignItems: 'center',
+                      backgroundColor: cashDir === dir ? theme.mainComp : theme.bgSubtle,
+                      borderColor: cashDir === dir ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: cashDir === dir ? theme.mainCompText : theme.textPrimary }}>
+                    {dir === 'deposit' ? 'Bank → Broker' : 'Broker → Bank'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              value={cashAmt}
+              onChangeText={(t) => setCashAmt(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Amount (${currency})`}
+              placeholderTextColor={theme.textSecondary}
+              style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
+            />
+            {bankAccounts.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {bankAccounts.map((acc) => (
+                  <Pressable
+                    key={`cash-acc-${acc.id}`}
+                    onPress={() => setCashAccountId(acc.id)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: cashAccountId === acc.id ? theme.mainComp : theme.bgSubtle,
+                        borderColor: cashAccountId === acc.id ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: cashAccountId === acc.id ? theme.mainCompText : theme.textPrimary }}>
+                      {acc.name}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+            {errorMsg ? <Text style={[styles.errorText, { color: theme.expense }]}>{errorMsg}</Text> : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setCashModal(false)} style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  if (!cashAccountId) {
+                    setErrorMsg('Select a bank account first.');
+                    return;
+                  }
+                  try {
+                    await onTransferBrokerCash({
+                      workspaceId,
+                      direction: cashDir,
+                      amountRupees: parseFloat(cashAmt) || 0,
+                      accountId: cashAccountId,
+                    });
+                    setCashModal(false);
+                  } catch (e: any) {
+                    setErrorMsg(e?.message || 'Transfer failed.');
+                  }
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Transfer</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { gap: 14 },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pageTitle: { fontSize: 22, fontFamily: FONTS.extraBold },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  backText: { fontSize: 12, fontFamily: FONTS.bold },
+  heroCard: {
+    borderRadius: 24,
+    borderWidth: 1,
+    padding: 16,
+    gap: 8,
+  },
+  heroLabel: { fontSize: 11, fontFamily: FONTS.extraBold, letterSpacing: 0.8 },
+  heroAmount: { fontSize: 30, fontFamily: FONTS.extraBold },
+  statBox: { flex: 1, borderRadius: 12, padding: 10, gap: 2 },
+  statLbl: { fontSize: 10, fontFamily: FONTS.medium },
+  statVal: { fontSize: 13, fontFamily: FONTS.extraBold },
+  actionsRow: { flexDirection: 'row', gap: 8 },
+  actionBtn: {
+    flex: 1,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 10,
+    alignItems: 'center',
+    gap: 4,
+  },
+  actionText: { fontSize: 11, fontFamily: FONTS.bold },
+  card: { borderRadius: 22, borderWidth: 1, padding: 16, gap: 10 },
+  cardTitle: { fontSize: 15, fontFamily: FONTS.extraBold },
+  emptyText: { fontSize: 12, fontFamily: FONTS.medium },
+  itemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+  },
+  itemTitle: { fontSize: 14, fontFamily: FONTS.bold },
+  itemSub: { fontSize: 11, fontFamily: FONTS.medium },
+  itemAmt: { fontSize: 14, fontFamily: FONTS.extraBold },
+  smallBtn: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 7 },
+  smallBtnText: { fontSize: 11, fontFamily: FONTS.extraBold },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: { borderRadius: 24, borderWidth: 1, padding: 18, gap: 10 },
+  modalTitle: { fontSize: 17, fontFamily: FONTS.extraBold },
+  input: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 14,
+    fontFamily: FONTS.semiBold,
+  },
+  chip: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 8 },
+  errorText: { fontSize: 12, fontFamily: FONTS.bold },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  modalBtn: {
+    flex: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  modalBtnText: { fontSize: 13, fontFamily: FONTS.bold },
+});

@@ -28,6 +28,16 @@ import { filterTransactions } from '../src/utils/transactionFilters.ts';
 import { calculateSafeToSpend } from '../src/domain/salaryPlan.ts';
 import { SUPABASE_CONFIG } from '../src/services/synchronisation/supabaseConfig.ts';
 import { calculateSplitBreakdown } from '../src/domain/splitting.ts';
+import {
+  buildShareInviteMessage,
+  formatPublicCode,
+  normalizeHandle,
+  parseTrackerQrOrLink,
+} from '../src/domain/identity.ts';
+import {
+  calculateLotDisposal,
+  summarizePortfolio,
+} from '../src/domain/investments.ts';
 import { buildPaymentReminderMessage } from '../src/domain/reminders.ts';
 import {
   buildOutstandingPartiesCsv,
@@ -697,4 +707,105 @@ test('Google Drive backup encryption hides plaintext and rejects wrong keys', ()
   assert.throws(() => {
     decryptBackupPayload(envelope, 'tracker-drive-v1:wrong@example.com');
   });
+});
+
+test('Identity handles normalize safely, format 8-digit IDs, and reject UPI QRs', () => {
+  assert.deepEqual(normalizeHandle('@Aryan_Patel'), { ok: true, handle: 'aryan_patel' });
+  assert.equal(normalizeHandle('admin').ok, false);
+  assert.equal(normalizeHandle('ab').ok, false);
+  assert.equal(formatPublicCode('58261409'), '5826 1409');
+
+  assert.deepEqual(parseTrackerQrOrLink('https://tracker.app/u/@jay_shah'), {
+    kind: 'tracker_handle',
+    handle: 'jay_shah',
+  });
+  assert.deepEqual(parseTrackerQrOrLink('5826 1409'), {
+    kind: 'tracker_code',
+    publicCode: '58261409',
+  });
+  assert.equal(
+    parseTrackerQrOrLink('upi://pay?pa=merchant@okaxis&pn=Shop').kind,
+    'upi_rejected'
+  );
+
+  const invite = buildShareInviteMessage({
+    inviterName: 'Aryan',
+    handle: 'aryan',
+    publicCode: '58261409',
+    contextLabel: 'Goa Dinner',
+  });
+  assert.ok(invite.includes('Aryan invited you to review "Goa Dinner" in Tracker.'));
+  assert.ok(invite.includes('https://tracker.app/u/@aryan'));
+});
+
+test('Investment lot disposal releases exact FIFO cost basis and computes realised gain', () => {
+  const lots = [
+    {
+      id: 1,
+      symbol: 'TCS',
+      broker: 'Groww',
+      origin: 'market' as const,
+      totalUnits: 3,
+      remainingUnits: 3,
+      totalCostPaise: 100000, // ₹1,000 for 3 units (333.33... each)
+      remainingCostPaise: 100000,
+      feesPaise: 0,
+      tradeDate: '2026-12-01',
+    },
+  ];
+
+  const partial = calculateLotDisposal({
+    lots,
+    unitsToSell: 1,
+    grossProceedsPaise: 40000, // ₹400
+    sellFeesPaise: 500, // ₹5
+  });
+  assert.equal(partial.costReleasedPaise, 33333);
+  assert.equal(partial.netProceedsPaise, 39500);
+  assert.equal(partial.realisedGainPaise, 6167);
+  assert.equal(partial.allocations[0].newRemainingUnits, 2);
+  assert.equal(partial.allocations[0].newRemainingCostPaise, 66667);
+
+  // Final sale of remaining 2 units releases exact remaining 66667 paise (zero residue)
+  const finalSale = calculateLotDisposal({
+    lots: [
+      {
+        ...lots[0],
+        remainingUnits: partial.allocations[0].newRemainingUnits,
+        remainingCostPaise: partial.allocations[0].newRemainingCostPaise,
+      },
+    ],
+    unitsToSell: 2,
+    grossProceedsPaise: 80000,
+    sellFeesPaise: 0,
+  });
+  assert.equal(finalSale.costReleasedPaise, 66667);
+  assert.equal(finalSale.allocations[0].newRemainingUnits, 0);
+  assert.equal(finalSale.allocations[0].newRemainingCostPaise, 0);
+
+  const summary = summarizePortfolio({
+    lots: [{ ...lots[0], remainingUnits: 2, remainingCostPaise: 66667 }],
+    mandates: [
+      { id: 10, symbol: 'SWIGGY', broker: 'Groww', blockedPaise: 1487500, allottedPaise: 0, status: 'blocked' },
+    ],
+    disposals: [
+      {
+        id: 1,
+        lotId: 1,
+        symbol: 'TCS',
+        unitsSold: 1,
+        grossProceedsPaise: 40000,
+        sellFeesPaise: 500,
+        netProceedsPaise: partial.netProceedsPaise,
+        costReleasedPaise: partial.costReleasedPaise,
+        realisedGainPaise: partial.realisedGainPaise,
+        tradeDate: '2026-12-20',
+      },
+    ],
+    brokerCashPaise: 39500,
+  });
+  assert.equal(summary.totalInvestedCostPaise, 66667);
+  assert.equal(summary.activeBlockedPaise, 1487500);
+  assert.equal(summary.brokerCashPaise, 39500);
+  assert.equal(summary.realisedGainPaise, 6167);
 });

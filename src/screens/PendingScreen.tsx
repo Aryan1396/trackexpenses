@@ -191,6 +191,23 @@ export function PendingScreen({
                   ]}
                 />
 
+                {/* Broker / Investment Hint */}
+                {/(groww|zerodha|kite|upstox|angel|dhan|indmoney)/i.test(
+                  `${p.note} ${p.merchantHint}`
+                ) && (
+                  <View
+                    style={[
+                      styles.brokerHintBox,
+                      { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                    ]}
+                  >
+                    <Ionicons name="trending-up-outline" size={15} color={theme.mainComp} />
+                    <Text style={[styles.brokerHintText, { color: theme.textSecondary }]}>
+                      Broker alert detected. If this is an IPO mandate, broker cash transfer, or stock sale, log it in Investments so spending stays accurate.
+                    </Text>
+                  </View>
+                )}
+
                 {/* Entry Kind + Workspace + Explicit Rule Opt-in */}
                 <View style={styles.optionRow}>
                   {(
@@ -789,4 +806,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   catChipText: { fontSize: 12, fontFamily: FONTS.bold },
+  brokerHintBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  brokerHintText: { flex: 1, fontSize: 11, fontFamily: FONTS.medium },
 });

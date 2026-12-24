@@ -25,9 +25,6 @@ import {
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { PlayfairDisplay_800ExtraBold } from '@expo-google-fonts/playfair-display';
 import {
-  addBusinessParty,
-  addBusinessPartyEntry,
-  addBusinessStaff,
   addCategory,
   addKhataEntry,
   addKhataPerson,
@@ -35,24 +32,20 @@ import {
   addRecurringBill,
   addSavingsGoal,
   addTransaction,
+  applyIpoMandate,
   approvePendingTransaction,
   archiveAccount,
+  buyInvestmentLot,
   clearAllTransactions,
   contributeToSavingsGoal,
   createAccount,
   createSplitGroup,
-  createWorkspace,
   deleteTransaction,
   dismissPendingTransaction,
   getAccounts,
   getAllAccounts,
-  getAllBusinessPartyEntriesForWorkspace,
-  getAuditLog,
-  getBusinessParties,
-  getBusinessPartyEntries,
-  getBusinessStaff,
   getCategories,
-  getDailyClosings,
+  getInvestmentPortfolio,
   getKhataEntries,
   getKhataPeople,
   getMerchantRules,
@@ -65,13 +58,14 @@ import {
   getTransactions,
   getWorkspaces,
   initDatabase,
-  importBusinessPartiesAtomic,
   recordSplitExpense,
-  saveDailyClosing,
   saveMerchantRule,
   saveSalaryPlan,
+  sellInvestmentUnits,
   toggleRecurringBillPaid,
   transferBetweenAccounts,
+  transferBrokerCash,
+  updateIpoAllotment,
   updateSettings,
   updateTransaction,
 } from './src/db/database';
@@ -81,13 +75,11 @@ import { FONTS } from './src/theme/fonts';
 import {
   Account,
   AppSettings,
-  AuditLogEntry,
-  BusinessParty,
-  BusinessPartyEntry,
-  BusinessStaffMember,
   Category,
-  DailyClosing,
   EntryType,
+  InvestmentDisposal,
+  InvestmentLot,
+  InvestmentMandate,
   KhataPerson,
   PendingTransaction,
   RecurringBill,
@@ -116,18 +108,14 @@ import {
 import { autoBackupIfSignedIn, signOutGoogleDrive } from './src/services/googleDriveBackup';
 import { GestureGateScreen } from './src/screens/GestureGateScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
-import { CalendarScreen } from './src/screens/CalendarScreen';
+import { ActivityScreen } from './src/screens/ActivityScreen';
 import { PendingScreen } from './src/screens/PendingScreen';
-import { AnalyticsScreen } from './src/screens/AnalyticsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { AutomationSettingsScreen } from './src/screens/AutomationSettingsScreen';
 import { AccountsScreen } from './src/screens/AccountsScreen';
 import { PlanScreen } from './src/screens/PlanScreen';
 import { KhataScreen } from './src/screens/KhataScreen';
-import { BusinessDashboardScreen } from './src/screens/BusinessDashboardScreen';
-import { CashbookScreen } from './src/screens/CashbookScreen';
-import { BusinessToolsScreen } from './src/screens/BusinessToolsScreen';
-import { WorkspaceSwitcherModal } from './src/components/WorkspaceSwitcherModal';
+import { InvestmentsScreen } from './src/screens/InvestmentsScreen';
 import { QuickAddModal } from './src/components/QuickAddModal';
 import { NewCategoryModal } from './src/components/NewCategoryModal';
 import { ShortcutPopupModal } from './src/components/ShortcutPopupModal';
@@ -167,22 +155,15 @@ function TackerAppContent() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [allAccounts, setAllAccounts] = useState<Account[]>([]);
-  const [switcherVisible, setSwitcherVisible] = useState(false);
-  const [accountsOpen, setAccountsOpen] = useState(false);
-  const [planOpen, setPlanOpen] = useState(false);
-  const [khataOpen, setKhataOpen] = useState(false);
-  const [cashbookOpen, setCashbookOpen] = useState(false);
-  const [bizToolsOpen, setBizToolsOpen] = useState(false);
   const [salaryPlan, setSalaryPlan] = useState<SalaryPlanConfig | null>(null);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [recurringBills, setRecurringBills] = useState<RecurringBill[]>([]);
   const [khataPeople, setKhataPeople] = useState<KhataPerson[]>([]);
   const [splitGroups, setSplitGroups] = useState<SplitGroup[]>([]);
-  const [businessParties, setBusinessParties] = useState<BusinessParty[]>([]);
-  const [businessPartyEntries, setBusinessPartyEntries] = useState<BusinessPartyEntry[]>([]);
-  const [dailyClosings, setDailyClosings] = useState<DailyClosing[]>([]);
-  const [businessStaff, setBusinessStaff] = useState<BusinessStaffMember[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [invMandates, setInvMandates] = useState<InvestmentMandate[]>([]);
+  const [invLots, setInvLots] = useState<InvestmentLot[]>([]);
+  const [invDisposals, setInvDisposals] = useState<InvestmentDisposal[]>([]);
+  const [brokerCashPaise, setBrokerCashPaise] = useState(0);
   const [appLocked, setAppLocked] = useState(false);
   const [overlayGranted, setOverlayGranted] = useState(false);
   const [permsGranted, setPermsGranted] = useState(Platform.OS !== 'android');
@@ -298,15 +279,16 @@ function TackerAppContent() {
       autoBackupIfSignedIn();
     }
     const cfgPre = await getSettings();
-    const activeWsId = cfgPre.activeWorkspaceId ?? 1;
-    const [cats, txns, allTxns, pendings, cfg, wsList, accList, allAccList, planCfg, goalsList, billsList, peopleList, groupsList, bizPartiesList, bizEntriesList, closingsList, staffList, logsList] =
+    const wsListAll = await getWorkspaces();
+    const personalWs = wsListAll.find((w) => w.type === 'personal') ?? wsListAll[0];
+    const activeWsId = personalWs?.id ?? 1;
+    const [cats, txns, allTxns, pendings, cfg, accList, allAccList, planCfg, goalsList, billsList, peopleList, groupsList, portfolio] =
       await Promise.all([
         getCategories(),
         getTransactions(activeWsId),
         getTransactions(),
         getPendingTransactions(),
         getSettings(),
-        getWorkspaces(),
         getAccounts(activeWsId),
         getAllAccounts(),
         getSalaryPlan(activeWsId),
@@ -314,19 +296,15 @@ function TackerAppContent() {
         getRecurringBills(activeWsId),
         getKhataPeople(activeWsId),
         getSplitGroups(activeWsId),
-        getBusinessParties(activeWsId),
-        getAllBusinessPartyEntriesForWorkspace(activeWsId),
-        getDailyClosings(activeWsId),
-        getBusinessStaff(activeWsId),
-        getAuditLog(activeWsId),
+        getInvestmentPortfolio(activeWsId),
       ]);
     setCategories(cats);
     setTransactions(txns);
     setAllTransactions(allTxns);
     setAllExpenseTxns(allTxns.filter((t) => t.type === 'expense' && t.entryKind !== 'refund'));
     setPendingTransactions(pendings);
-    setSettings(cfg);
-    setWorkspaces(wsList);
+    setSettings({ ...cfg, activeWorkspaceId: activeWsId, workspaceMode: 'personal' });
+    setWorkspaces(wsListAll.filter((w) => w.type === 'personal'));
     setAccounts(accList);
     setAllAccounts(allAccList);
     setSalaryPlan(planCfg);
@@ -334,11 +312,10 @@ function TackerAppContent() {
     setRecurringBills(billsList);
     setKhataPeople(peopleList);
     setSplitGroups(groupsList);
-    setBusinessParties(bizPartiesList);
-    setBusinessPartyEntries(bizEntriesList);
-    setDailyClosings(closingsList);
-    setBusinessStaff(staffList);
-    setAuditLogs(logsList);
+    setInvMandates(portfolio.mandates);
+    setInvLots(portfolio.lots);
+    setBrokerCashPaise(portfolio.brokerCashPaise);
+    setInvDisposals(portfolio.disposals);
     syncOverlayConfig(cfg.themeMode === 'dark', cats);
     syncPendingCount(pendings.length);
   }, []);
@@ -427,13 +404,6 @@ function TackerAppContent() {
     scrollY.setValue(0);
     setIsScrolled(false);
     if (tab !== 'settings') setAutomationOpen(false);
-    if (tab !== 'home') {
-      setAccountsOpen(false);
-      setPlanOpen(false);
-      setKhataOpen(false);
-      setCashbookOpen(false);
-      setBizToolsOpen(false);
-    }
     if (tab === activeTab) return;
     setActiveTab(tab);
     tabFade.setValue(0.35);
@@ -482,7 +452,8 @@ function TackerAppContent() {
     );
   }
 
-  if (!settings.profileDone) {
+  if (!settings.profileDone || !settings.userHandle || !settings.publicCode) {
+    const needsIdentityOnly = Boolean(settings.profileDone);
     return (
       <View style={[styles.root, { backgroundColor: theme.bgCanvas }]}>
         <StatusBar style={settings.themeMode === 'dark' ? 'light' : 'dark'} />
@@ -490,11 +461,16 @@ function TackerAppContent() {
           theme={theme}
           initialName={settings.userName}
           initialBudget={settings.monthlyBudget}
+          initialHandle={settings.userHandle ?? ''}
+          initialPublicCode={settings.publicCode ?? ''}
           profileDone={settings.profileDone}
+          needsIdentityOnly={needsIdentityOnly}
           onSaveProfile={async (data) => {
             await handleUpdateSettings({
               userName: data.userName,
               monthlyBudget: data.monthlyBudget,
+              userHandle: data.userHandle,
+              publicCode: data.publicCode,
               gestureType: data.gestureType,
               workspaceMode: data.workspaceMode,
             });
@@ -504,27 +480,22 @@ function TackerAppContent() {
           }}
           onComplete={async (data) => {
             await checkAllPermissions();
-            let nextWorkspaceId = settings.activeWorkspaceId ?? 1;
-            if (data.workspaceMode === 'business' || data.workspaceMode === 'both') {
-              const existingWs = await getWorkspaces();
-              const existingBiz = existingWs.find((w) => w.type === 'business');
-              if (existingBiz) {
-                if (data.workspaceMode === 'business') nextWorkspaceId = existingBiz.id;
-              } else {
-                const createdBiz = await createWorkspace('My Business', 'business');
-                if (data.workspaceMode === 'business') nextWorkspaceId = createdBiz.id;
-              }
-            }
+            const existingWs = await getWorkspaces();
+            const personalWs = existingWs.find((w) => w.type === 'personal') ?? existingWs[0];
+            const nextWorkspaceId = personalWs?.id ?? 1;
             await handleUpdateSettings({
               userName: data.userName,
               monthlyBudget: data.monthlyBudget,
+              userHandle: data.userHandle,
+              publicCode: data.publicCode,
               gestureEnabled: true,
               gestureType: data.gestureType,
               profileDone: true,
-              workspaceMode: data.workspaceMode,
+              workspaceMode: 'personal',
               activeWorkspaceId: nextWorkspaceId,
             });
             await refreshData();
+            autoBackupIfSignedIn();
           }}
         />
       </View>
@@ -568,229 +539,199 @@ function TackerAppContent() {
           }}
         >
           {activeTab === 'home' && (
-            accountsOpen ? (
-              <View style={styles.paddedScreen}>
-                <AccountsScreen
-                  theme={theme}
-                  currency={settings.currency}
-                  workspaceId={settings.activeWorkspaceId ?? 1}
-                  accounts={accounts}
-                  onCreateAccount={async (input) => {
-                    await createAccount(input);
-                    await refreshData();
-                  }}
-                  onTransfer={async (input) => {
-                    await transferBetweenAccounts(input);
-                    await refreshData();
-                    autoBackupIfSignedIn();
-                  }}
-                  onArchiveAccount={async (accId) => {
-                    await archiveAccount(accId);
-                    await refreshData();
-                  }}
-                  onBack={() => setAccountsOpen(false)}
-                />
-              </View>
-            ) : planOpen ? (
-              <View style={styles.paddedScreen}>
-                <PlanScreen
-                  theme={theme}
-                  currency={settings.currency}
-                  workspaceId={settings.activeWorkspaceId ?? 1}
-                  salaryPlan={salaryPlan}
-                  goals={savingsGoals}
-                  bills={recurringBills}
-                  transactions={transactions}
-                  onSaveSalaryPlan={async (input) => {
-                    await saveSalaryPlan(input);
-                    await refreshData();
-                  }}
-                  onAddGoal={async (input) => {
-                    await addSavingsGoal(input);
-                    await refreshData();
-                  }}
-                  onContributeGoal={async (goalId, amt) => {
-                    await contributeToSavingsGoal(goalId, amt);
-                    await refreshData();
-                  }}
-                  onAddBill={async (input) => {
-                    await addRecurringBill(input);
-                    await refreshData();
-                  }}
-                  onToggleBillPaid={async (billId, cycleKey, markPaid) => {
-                    await toggleRecurringBillPaid(billId, cycleKey, markPaid);
-                    await refreshData();
-                  }}
-                  onBack={() => setPlanOpen(false)}
-                />
-              </View>
-            ) : khataOpen ? (
-              <View style={styles.paddedScreen}>
-                <KhataScreen
-                  theme={theme}
-                  currency={settings.currency}
-                  workspaceId={settings.activeWorkspaceId ?? 1}
-                  people={khataPeople}
-                  groups={splitGroups}
-                  categories={categories}
-                  accounts={accounts}
-                  onLoadEntries={getKhataEntries}
-                  onAddPerson={async (input) => {
-                    const p = await addKhataPerson(input);
-                    await refreshData();
-                    return p;
-                  }}
-                  onAddEntry={async (input) => {
-                    await addKhataEntry(input);
-                    await refreshData();
-                    autoBackupIfSignedIn();
-                  }}
-                  onCreateGroup={async (input) => {
-                    const g = await createSplitGroup(input);
-                    await refreshData();
-                    return g;
-                  }}
-                  onRecordSplit={async (input) => {
-                    await recordSplitExpense(input);
-                    await refreshData();
-                    autoBackupIfSignedIn();
-                  }}
-                  onBack={() => setKhataOpen(false)}
-                />
-              </View>
-            ) : cashbookOpen ? (
-              <View style={styles.paddedScreen}>
-                <CashbookScreen
-                  theme={theme}
-                  currency={settings.currency}
-                  workspaceId={settings.activeWorkspaceId ?? 1}
-                  businessName={
-                    workspaces.find((w) => w.id === (settings.activeWorkspaceId ?? 1))
-                      ?.name ?? 'Business'
-                  }
-                  openingCashPaise={
-                    accounts.find((a) => a.kind === 'cash')?.openingBalancePaise ?? 0
-                  }
-                  transactions={transactions}
-                  parties={businessParties}
-                  partyEntries={businessPartyEntries}
-                  closings={dailyClosings}
-                  onSaveClosing={async (input) => {
-                    await saveDailyClosing(input);
-                    await refreshData();
-                  }}
-                  onBack={() => setCashbookOpen(false)}
-                />
-              </View>
-            ) : bizToolsOpen ? (
-              <View style={styles.paddedScreen}>
-                <BusinessToolsScreen
-                  theme={theme}
-                  currency={settings.currency}
-                  workspaceId={settings.activeWorkspaceId ?? 1}
-                  businessName={
-                    workspaces.find((w) => w.id === (settings.activeWorkspaceId ?? 1))
-                      ?.name ?? 'Business'
-                  }
-                  staff={businessStaff}
-                  auditLogs={auditLogs}
-                  existingParties={businessParties}
-                  onAddStaff={async (input) => {
-                    await addBusinessStaff(input);
-                    await refreshData();
-                  }}
-                  onImportParties={async (rows) => {
-                    const count = await importBusinessPartiesAtomic(
-                      settings.activeWorkspaceId ?? 1,
-                      rows
-                    );
-                    await refreshData();
-                    return count;
-                  }}
-                  onBack={() => setBizToolsOpen(false)}
-                />
-              </View>
-            ) : workspaces.find((w) => w.id === (settings.activeWorkspaceId ?? 1))?.type ===
-              'business' ? (
-              <View style={styles.paddedScreen}>
-                <BusinessDashboardScreen
-                  theme={theme}
-                  currency={settings.currency}
-                  workspaceId={settings.activeWorkspaceId ?? 1}
-                  businessName={
-                    workspaces.find((w) => w.id === (settings.activeWorkspaceId ?? 1))
-                      ?.name ?? 'Business'
-                  }
-                  parties={businessParties}
-                  transactions={transactions}
-                  onLoadPartyEntries={getBusinessPartyEntries}
-                  onAddParty={async (input) => {
-                    const p = await addBusinessParty(input);
-                    await refreshData();
-                    return p;
-                  }}
-                  onAddPartyEntry={async (input) => {
-                    await addBusinessPartyEntry(input);
-                    await refreshData();
-                    autoBackupIfSignedIn();
-                  }}
-                  onAddSale={() => {
-                    setAddInitialType('income');
-                    setAddVisible(true);
-                  }}
-                  onAddExpense={() => {
-                    setAddInitialType('expense');
-                    setAddVisible(true);
-                  }}
-                  onOpenAccounts={() => setAccountsOpen(true)}
-                  onOpenCashbook={() => setCashbookOpen(true)}
-                  onOpenTools={() => setBizToolsOpen(true)}
-                />
-              </View>
-            ) : (
-              <HomeScreen
-                theme={theme}
-                userName={settings.userName}
-                currency={settings.currency}
-                monthlyBudget={settings.monthlyBudget}
-                categories={categories}
-                transactions={transactions}
-                accounts={accounts}
-                pendingCount={pendingTransactions.length}
-                scrollY={scrollY}
-                onOpenAnalytics={() => switchTab('analytics')}
-                onEditTransaction={setEditingTxn}
-                onDeleteTransaction={confirmDeleteTransaction}
-                onAddExpense={() => {
-                  setAddInitialType('expense');
-                  setAddVisible(true);
-                }}
-                onAddIncome={() => {
-                  setAddInitialType('income');
-                  setAddVisible(true);
-                }}
-                onOpenAccounts={() => setAccountsOpen(true)}
-                onOpenPlan={() => setPlanOpen(true)}
-                onOpenKhata={() => setKhataOpen(true)}
-                onOpenPending={() => switchTab('pending')}
-                onDoubleTapHero={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                  setShortcutVisible(true);
-                }}
-              />
-            )
+            <HomeScreen
+              theme={theme}
+              userName={settings.userName}
+              currency={settings.currency}
+              monthlyBudget={settings.monthlyBudget}
+              categories={categories}
+              transactions={transactions}
+              accounts={accounts}
+              pendingCount={pendingTransactions.length}
+              scrollY={scrollY}
+              onOpenAnalytics={() => switchTab('activity')}
+              onEditTransaction={setEditingTxn}
+              onDeleteTransaction={confirmDeleteTransaction}
+              onAddExpense={() => {
+                setAddInitialType('expense');
+                setAddVisible(true);
+              }}
+              onAddIncome={() => {
+                setAddInitialType('income');
+                setAddVisible(true);
+              }}
+              onOpenAccounts={() => switchTab('accounts')}
+              onOpenPlan={() => switchTab('plan')}
+              onOpenKhata={() => switchTab('split')}
+              onOpenInvest={() => switchTab('investments')}
+              investedCostPaise={invLots.reduce((s, l) => s + (l.remainingUnits > 0 ? l.remainingCostPaise : 0), 0)}
+              blockedMandatePaise={invMandates.reduce((s, m) => s + (m.status === 'blocked' ? m.blockedPaise : 0), 0)}
+              onOpenPending={() => switchTab('pending')}
+              onDoubleTapHero={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                setShortcutVisible(true);
+              }}
+            />
           )}
 
-          {activeTab === 'calendar' && (
+          {activeTab === 'plan' && (
             <View style={styles.paddedScreen}>
-              <CalendarScreen
+              <PlanScreen
+                theme={theme}
+                currency={settings.currency}
+                workspaceId={settings.activeWorkspaceId ?? 1}
+                salaryPlan={salaryPlan}
+                goals={savingsGoals}
+                bills={recurringBills}
+                transactions={transactions}
+                onSaveSalaryPlan={async (input) => {
+                  await saveSalaryPlan(input);
+                  await refreshData();
+                }}
+                onAddGoal={async (input) => {
+                  await addSavingsGoal(input);
+                  await refreshData();
+                }}
+                onContributeGoal={async (goalId, amt) => {
+                  await contributeToSavingsGoal(goalId, amt);
+                  await refreshData();
+                }}
+                onAddBill={async (input) => {
+                  await addRecurringBill(input);
+                  await refreshData();
+                }}
+                onToggleBillPaid={async (billId, cycleKey, markPaid) => {
+                  await toggleRecurringBillPaid(billId, cycleKey, markPaid);
+                  await refreshData();
+                }}
+                onBack={() => switchTab('home')}
+              />
+            </View>
+          )}
+
+          {activeTab === 'split' && (
+            <View style={styles.paddedScreen}>
+              <KhataScreen
+                theme={theme}
+                currency={settings.currency}
+                workspaceId={settings.activeWorkspaceId ?? 1}
+                userName={settings.userName || 'You'}
+                userHandle={settings.userHandle ?? ''}
+                publicCode={settings.publicCode ?? ''}
+                people={khataPeople}
+                groups={splitGroups}
+                categories={categories}
+                accounts={accounts}
+                onLoadEntries={getKhataEntries}
+                onAddPerson={async (input) => {
+                  const p = await addKhataPerson(input);
+                  await refreshData();
+                  return p;
+                }}
+                onAddEntry={async (input) => {
+                  await addKhataEntry(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onCreateGroup={async (input) => {
+                  const g = await createSplitGroup(input);
+                  await refreshData();
+                  return g;
+                }}
+                onRecordSplit={async (input) => {
+                  await recordSplitExpense(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onUpdateIdentity={async (idInput) => {
+                  await handleUpdateSettings({
+                    userHandle: idInput.userHandle,
+                    publicCode: idInput.publicCode,
+                  });
+                }}
+                onBack={() => switchTab('home')}
+              />
+            </View>
+          )}
+
+          {activeTab === 'accounts' && (
+            <View style={styles.paddedScreen}>
+              <AccountsScreen
+                theme={theme}
+                currency={settings.currency}
+                workspaceId={settings.activeWorkspaceId ?? 1}
+                accounts={accounts}
+                onCreateAccount={async (input) => {
+                  await createAccount(input);
+                  await refreshData();
+                }}
+                onTransfer={async (input) => {
+                  await transferBetweenAccounts(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onArchiveAccount={async (accId) => {
+                  await archiveAccount(accId);
+                  await refreshData();
+                }}
+                onBack={() => switchTab('home')}
+              />
+            </View>
+          )}
+
+          {activeTab === 'investments' && (
+            <View style={styles.paddedScreen}>
+              <InvestmentsScreen
+                theme={theme}
+                currency={settings.currency}
+                workspaceId={settings.activeWorkspaceId ?? 1}
+                accounts={accounts}
+                mandates={invMandates}
+                lots={invLots}
+                disposals={invDisposals}
+                brokerCashPaise={brokerCashPaise}
+                onApplyIpo={async (input) => {
+                  await applyIpoMandate(input);
+                  await refreshData();
+                }}
+                onUpdateAllotment={async (input) => {
+                  await updateIpoAllotment(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onBuyLot={async (input) => {
+                  await buyInvestmentLot(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onSellUnits={async (input) => {
+                  await sellInvestmentUnits(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onTransferBrokerCash={async (input) => {
+                  await transferBrokerCash(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onBack={() => switchTab('home')}
+              />
+            </View>
+          )}
+
+          {activeTab === 'activity' && (
+            <View style={styles.paddedScreen}>
+              <ActivityScreen
                 theme={theme}
                 currency={settings.currency}
                 monthlyBudget={settings.monthlyBudget}
                 categories={categories}
                 transactions={transactions}
+                pendingCount={pendingTransactions.length}
                 onEditTransaction={setEditingTxn}
                 onDeleteTransaction={confirmDeleteTransaction}
+                onOpenNewCategory={() => setNewCatVisible(true)}
+                onOpenPending={() => switchTab('pending')}
               />
             </View>
           )}
@@ -830,18 +771,6 @@ function TackerAppContent() {
                   });
                   await refreshData();
                 }}
-              />
-            </View>
-          )}
-
-          {activeTab === 'analytics' && (
-            <View style={styles.paddedScreen}>
-              <AnalyticsScreen
-                theme={theme}
-                currency={settings.currency}
-                categories={categories}
-                transactions={transactions}
-                onOpenNewCategory={() => setNewCatVisible(true)}
               />
             </View>
           )}
@@ -917,36 +846,35 @@ function TackerAppContent() {
           />
         )}
         <View style={styles.headerInner}>
-          <Pressable
-            onPress={() => setSwitcherVisible(true)}
-            style={styles.brandGroup}
-          >
+          <View style={styles.brandGroup}>
             <View style={[styles.brandBadge, { backgroundColor: theme.mainComp }]}>
               <Text style={[styles.brandBadgeText, { color: theme.mainCompText }]}>
                 {settings.currency}
               </Text>
             </View>
             <View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <Text style={[styles.brandName, { color: theme.textPrimary }]}>
-                  {workspaces.find((w) => w.id === (settings.activeWorkspaceId ?? 1))
-                    ?.name ?? 'Personal'}
-                </Text>
-                <Ionicons name="chevron-down" size={14} color={theme.textSecondary} />
-              </View>
+              <Text style={[styles.brandName, { color: theme.textPrimary }]}>
+                Tracker
+              </Text>
               {activeTab !== 'home' && (
                 <Text style={[styles.brandSub, { color: theme.textSecondary }]}>
-                  {activeTab === 'calendar'
-                    ? 'Calendar'
+                  {activeTab === 'plan'
+                    ? 'Plan'
+                    : activeTab === 'split'
+                    ? 'Split'
+                    : activeTab === 'activity'
+                    ? 'Activity'
                     : activeTab === 'pending'
-                    ? 'Pending'
-                    : activeTab === 'analytics'
-                    ? 'Category'
+                    ? 'Review'
+                    : activeTab === 'accounts'
+                    ? 'Accounts'
+                    : activeTab === 'investments'
+                    ? 'Investments'
                     : 'Settings'}
                 </Text>
               )}
             </View>
-          </Pressable>
+          </View>
 
           <View style={styles.headerActions}>
             <Pressable
@@ -1025,27 +953,27 @@ function TackerAppContent() {
         </Pressable>
 
         <Pressable
-          onPress={() => switchTab('calendar')}
+          onPress={() => switchTab('plan')}
           style={[
             styles.navItem,
-            activeTab === 'calendar' && { backgroundColor: `${theme.mainComp}18` },
+            activeTab === 'plan' && { backgroundColor: `${theme.mainComp}18` },
           ]}
         >
           <Ionicons
-            name={activeTab === 'calendar' ? 'calendar' : 'calendar-outline'}
+            name={activeTab === 'plan' ? 'pie-chart' : 'pie-chart-outline'}
             size={17}
-            color={activeTab === 'calendar' ? theme.mainComp : theme.textSecondary}
+            color={activeTab === 'plan' ? theme.mainComp : theme.textSecondary}
           />
           <Text
             style={[
               styles.navLabel,
               {
-                color: activeTab === 'calendar' ? theme.mainComp : theme.textSecondary,
-                fontFamily: activeTab === 'calendar' ? FONTS.extraBold : FONTS.semiBold,
+                color: activeTab === 'plan' ? theme.mainComp : theme.textSecondary,
+                fontFamily: activeTab === 'plan' ? FONTS.extraBold : FONTS.semiBold,
               },
             ]}
           >
-            {t(settings.language, 'nav_calendar')}
+            Plan
           </Text>
         </Pressable>
 
@@ -1075,17 +1003,42 @@ function TackerAppContent() {
         </Animated.View>
 
         <Pressable
-          onPress={() => switchTab('pending')}
+          onPress={() => switchTab('split')}
           style={[
             styles.navItem,
-            activeTab === 'pending' && { backgroundColor: `${theme.mainComp}18` },
+            activeTab === 'split' && { backgroundColor: `${theme.mainComp}18` },
+          ]}
+        >
+          <Ionicons
+            name={activeTab === 'split' ? 'people' : 'people-outline'}
+            size={17}
+            color={activeTab === 'split' ? theme.mainComp : theme.textSecondary}
+          />
+          <Text
+            style={[
+              styles.navLabel,
+              {
+                color: activeTab === 'split' ? theme.mainComp : theme.textSecondary,
+                fontFamily: activeTab === 'split' ? FONTS.extraBold : FONTS.semiBold,
+              },
+            ]}
+          >
+            Split
+          </Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => switchTab('activity')}
+          style={[
+            styles.navItem,
+            activeTab === 'activity' && { backgroundColor: `${theme.mainComp}18` },
           ]}
         >
           <View>
             <Ionicons
-              name={activeTab === 'pending' ? 'time' : 'time-outline'}
+              name={activeTab === 'activity' ? 'receipt' : 'receipt-outline'}
               size={17}
-              color={activeTab === 'pending' ? theme.mainComp : theme.textSecondary}
+              color={activeTab === 'activity' ? theme.mainComp : theme.textSecondary}
             />
             {pendingTransactions.length > 0 && (
               <View style={[styles.badgeDot, { backgroundColor: theme.expense }]}>
@@ -1099,39 +1052,12 @@ function TackerAppContent() {
             style={[
               styles.navLabel,
               {
-                color: activeTab === 'pending' ? theme.mainComp : theme.textSecondary,
-                fontFamily:
-                  activeTab === 'pending' ? FONTS.extraBold : FONTS.semiBold,
+                color: activeTab === 'activity' ? theme.mainComp : theme.textSecondary,
+                fontFamily: activeTab === 'activity' ? FONTS.extraBold : FONTS.semiBold,
               },
             ]}
           >
-            {t(settings.language, 'nav_pending')}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => switchTab('analytics')}
-          style={[
-            styles.navItem,
-            activeTab === 'analytics' && { backgroundColor: `${theme.mainComp}18` },
-          ]}
-        >
-          <Ionicons
-            name={activeTab === 'analytics' ? 'bar-chart' : 'bar-chart-outline'}
-            size={17}
-            color={activeTab === 'analytics' ? theme.mainComp : theme.textSecondary}
-          />
-          <Text
-            style={[
-              styles.navLabel,
-              {
-                color: activeTab === 'analytics' ? theme.mainComp : theme.textSecondary,
-                fontFamily:
-                  activeTab === 'analytics' ? FONTS.extraBold : FONTS.semiBold,
-              },
-            ]}
-          >
-            Category
+            Activity
           </Text>
         </Pressable>
       </View>
@@ -1188,27 +1114,6 @@ function TackerAppContent() {
           await addCategory(data.name, data.emoji, data.color, data.monthlyBudget);
           await refreshData();
         }}
-      />
-      <WorkspaceSwitcherModal
-        visible={switcherVisible}
-        theme={theme}
-        workspaces={workspaces}
-        activeWorkspaceId={settings.activeWorkspaceId ?? 1}
-        onSelectWorkspace={async (ws) => {
-          await handleUpdateSettings({ activeWorkspaceId: ws.id });
-          setAccountsOpen(false);
-          await refreshData();
-        }}
-        onCreateBusiness={async (name) => {
-          const created = await createWorkspace(name, 'business');
-          await handleUpdateSettings({
-            activeWorkspaceId: created.id,
-            workspaceMode: 'both',
-          });
-          setAccountsOpen(false);
-          await refreshData();
-        }}
-        onClose={() => setSwitcherVisible(false)}
       />
 
       <PinLockModal

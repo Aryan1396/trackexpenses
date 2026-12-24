@@ -12,6 +12,9 @@ import {
   DailyClosing,
   EntryType,
   GestureType,
+  InvestmentDisposal,
+  InvestmentLot,
+  InvestmentMandate,
   KhataDirection,
   KhataEntry,
   KhataPerson,
@@ -25,6 +28,7 @@ import {
 } from '../types';
 import { fromPaise, toPaise } from '../domain/money';
 import { buildJournalPostings, EntryKind } from '../domain/accounting';
+import { calculateLotDisposal } from '../domain/investments';
 import { BudgetTemplateId, clampPaydayDay, SalaryPlanConfig, validateSalaryPercentages } from '../domain/salaryPlan';
 import { calculateSplitBreakdown, SplitMethod } from '../domain/splitting';
 import { ParsedPartyImportRow } from '../domain/importReconcile';
@@ -294,6 +298,58 @@ export async function initDatabase(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_ledger_txn ON ledger_entries(transaction_id);
     CREATE INDEX IF NOT EXISTS idx_postings_entry ON ledger_postings(entry_id);
     CREATE INDEX IF NOT EXISTS idx_postings_account ON ledger_postings(account_id);
+    CREATE TABLE IF NOT EXISTS investment_mandates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL,
+      symbol TEXT NOT NULL,
+      broker TEXT NOT NULL DEFAULT 'Groww',
+      account_id INTEGER,
+      blocked_paise INTEGER NOT NULL,
+      allotted_paise INTEGER NOT NULL DEFAULT 0,
+      units_allotted INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'blocked' CHECK(status IN ('blocked', 'allotted', 'released')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS investment_lots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL,
+      symbol TEXT NOT NULL,
+      broker TEXT NOT NULL DEFAULT 'Groww',
+      origin TEXT NOT NULL DEFAULT 'market' CHECK(origin IN ('ipo', 'market')),
+      total_units INTEGER NOT NULL,
+      remaining_units INTEGER NOT NULL,
+      total_cost_paise INTEGER NOT NULL,
+      remaining_cost_paise INTEGER NOT NULL,
+      fees_paise INTEGER NOT NULL DEFAULT 0,
+      trade_date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS investment_disposals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL,
+      lot_id INTEGER NOT NULL,
+      symbol TEXT NOT NULL,
+      units_sold INTEGER NOT NULL,
+      gross_proceeds_paise INTEGER NOT NULL,
+      sell_fees_paise INTEGER NOT NULL DEFAULT 0,
+      net_proceeds_paise INTEGER NOT NULL,
+      cost_released_paise INTEGER NOT NULL,
+      realised_gain_paise INTEGER NOT NULL,
+      trade_date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS broker_cash_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL,
+      broker TEXT NOT NULL DEFAULT 'Groww',
+      direction TEXT NOT NULL CHECK(direction IN ('deposit', 'withdraw', 'sale_credit', 'buy_debit')),
+      amount_paise INTEGER NOT NULL,
+      account_id INTEGER,
+      note TEXT NOT NULL DEFAULT '',
+      date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
 
   try {
@@ -340,6 +396,21 @@ export async function initDatabase(): Promise<void> {
   } catch {}
   try {
     await db.execAsync('ALTER TABLE khata_entries ADD COLUMN split_expense_id INTEGER;');
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE khata_people ADD COLUMN handle TEXT NOT NULL DEFAULT '';");
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE khata_people ADD COLUMN public_code TEXT NOT NULL DEFAULT '';");
+  } catch {}
+  try {
+    await db.execAsync('ALTER TABLE khata_people ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 1;');
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE settings ADD COLUMN user_handle TEXT NOT NULL DEFAULT '';");
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE settings ADD COLUMN public_code TEXT NOT NULL DEFAULT '';");
   } catch {}
 
   const existingSettings = await db.getFirstAsync<{ id: number }>(
@@ -1115,6 +1186,8 @@ export async function getSettings(): Promise<AppSettings> {
     language?: 'en' | 'gu' | 'hi';
     app_pin_hash?: string;
     last_backup_at?: string;
+    user_handle?: string;
+    public_code?: string;
   }>('SELECT * FROM settings WHERE id = 1');
 
   if (!row) {
@@ -1131,6 +1204,8 @@ export async function getSettings(): Promise<AppSettings> {
       language: 'en',
       appPinHash: '',
       lastBackupAt: '',
+      userHandle: '',
+      publicCode: '',
     };
   }
   return {
@@ -1146,6 +1221,8 @@ export async function getSettings(): Promise<AppSettings> {
     language: row.language ?? 'en',
     appPinHash: row.app_pin_hash ?? '',
     lastBackupAt: row.last_backup_at ?? '',
+    userHandle: row.user_handle ?? '',
+    publicCode: row.public_code ?? '',
   };
 }
 
@@ -1154,7 +1231,7 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
   const current = await getSettings();
   const next = { ...current, ...partial };
   await db.runAsync(
-    'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at, user_handle, public_code) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [
       next.themeMode,
       next.userName,
@@ -1168,6 +1245,8 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
       next.language ?? 'en',
       next.appPinHash ?? '',
       next.lastBackupAt ?? '',
+      next.userHandle ?? '',
+      next.publicCode ?? '',
     ]
   );
 }
@@ -1445,6 +1524,10 @@ export interface TrackerBackupPayload {
   businessStaff?: Array<Record<string, any>>;
   auditLog?: Array<Record<string, any>>;
   syncOutbox?: Array<Record<string, any>>;
+  investmentMandates?: Array<Record<string, any>>;
+  investmentLots?: Array<Record<string, any>>;
+  investmentDisposals?: Array<Record<string, any>>;
+  brokerCashEvents?: Array<Record<string, any>>;
 }
 
 export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
@@ -1472,6 +1555,10 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     businessStaff,
     auditLog,
     syncOutbox,
+    investmentMandates,
+    investmentLots,
+    investmentDisposals,
+    brokerCashEvents,
   ] = await Promise.all([
     getSettings(),
     getCategories(),
@@ -1495,6 +1582,10 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     db.getAllAsync<any>('SELECT * FROM business_staff ORDER BY id ASC'),
     db.getAllAsync<any>('SELECT * FROM audit_log ORDER BY id ASC'),
     db.getAllAsync<any>('SELECT * FROM sync_outbox ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM investment_mandates ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM investment_lots ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM investment_disposals ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM broker_cash_events ORDER BY id ASC'),
   ]);
 
   return {
@@ -1533,6 +1624,10 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     businessStaff,
     auditLog,
     syncOutbox,
+    investmentMandates,
+    investmentLots,
+    investmentDisposals,
+    brokerCashEvents,
   };
 }
 
@@ -1564,6 +1659,10 @@ export async function restoreBackupSnapshot(
     await db.runAsync('DELETE FROM business_staff');
     await db.runAsync('DELETE FROM audit_log');
     await db.runAsync('DELETE FROM sync_outbox');
+    await db.runAsync('DELETE FROM investment_disposals');
+    await db.runAsync('DELETE FROM investment_lots');
+    await db.runAsync('DELETE FROM investment_mandates');
+    await db.runAsync('DELETE FROM broker_cash_events');
 
     if (Array.isArray(payload.workspaces) && payload.workspaces.length > 0) {
       await db.runAsync('DELETE FROM accounts');
@@ -1696,8 +1795,18 @@ export async function restoreBackupSnapshot(
     }
     for (const kp of payload.khataPeople ?? []) {
       await db.runAsync(
-        'INSERT INTO khata_people (id, workspace_id, name, phone, net_balance_paise, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        [kp.id, kp.workspace_id, kp.name, kp.phone ?? '', kp.net_balance_paise ?? 0, kp.created_at]
+        'INSERT INTO khata_people (id, workspace_id, name, phone, handle, public_code, is_guest, net_balance_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          kp.id,
+          kp.workspace_id,
+          kp.name,
+          kp.phone ?? '',
+          kp.handle ?? '',
+          kp.public_code ?? '',
+          kp.is_guest ?? 1,
+          kp.net_balance_paise ?? 0,
+          kp.created_at,
+        ]
       );
     }
     for (const ke of payload.khataEntries ?? []) {
@@ -1754,6 +1863,30 @@ export async function restoreBackupSnapshot(
         [so.id, so.operation_id, so.entity_type, so.payload_json ?? '{}', so.status ?? 'pending', so.retry_count ?? 0, so.last_error ?? '', so.created_at]
       );
     }
+    for (const im of payload.investmentMandates ?? []) {
+      await db.runAsync(
+        'INSERT INTO investment_mandates (id, workspace_id, symbol, broker, account_id, blocked_paise, allotted_paise, units_allotted, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [im.id, im.workspace_id, im.symbol, im.broker ?? 'Groww', im.account_id ?? null, im.blocked_paise, im.allotted_paise ?? 0, im.units_allotted ?? 0, im.status ?? 'blocked', im.created_at, im.updated_at ?? im.created_at]
+      );
+    }
+    for (const il of payload.investmentLots ?? []) {
+      await db.runAsync(
+        'INSERT INTO investment_lots (id, workspace_id, symbol, broker, origin, total_units, remaining_units, total_cost_paise, remaining_cost_paise, fees_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [il.id, il.workspace_id, il.symbol, il.broker ?? 'Groww', il.origin ?? 'market', il.total_units, il.remaining_units, il.total_cost_paise, il.remaining_cost_paise, il.fees_paise ?? 0, il.trade_date, il.created_at]
+      );
+    }
+    for (const idisp of payload.investmentDisposals ?? []) {
+      await db.runAsync(
+        'INSERT INTO investment_disposals (id, workspace_id, lot_id, symbol, units_sold, gross_proceeds_paise, sell_fees_paise, net_proceeds_paise, cost_released_paise, realised_gain_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [idisp.id, idisp.workspace_id, idisp.lot_id, idisp.symbol, idisp.units_sold, idisp.gross_proceeds_paise, idisp.sell_fees_paise ?? 0, idisp.net_proceeds_paise, idisp.cost_released_paise, idisp.realised_gain_paise, idisp.trade_date, idisp.created_at]
+      );
+    }
+    for (const bce of payload.brokerCashEvents ?? []) {
+      await db.runAsync(
+        'INSERT INTO broker_cash_events (id, workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [bce.id, bce.workspace_id, bce.broker ?? 'Groww', bce.direction, bce.amount_paise, bce.account_id ?? null, bce.note ?? '', bce.date, bce.created_at]
+      );
+    }
 
     await recalculateAllAccountBalances(db);
 
@@ -1788,7 +1921,7 @@ export async function restoreBackupSnapshot(
     if (payload.settings) {
       const s = payload.settings;
       await db.runAsync(
-        'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at, user_handle, public_code) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           s.themeMode || 'light',
           s.userName ?? '',
@@ -1802,6 +1935,8 @@ export async function restoreBackupSnapshot(
           s.language || 'en',
           s.appPinHash || '',
           s.lastBackupAt || '',
+          s.userHandle ?? '',
+          s.publicCode ?? '',
         ]
       );
     }
@@ -2254,6 +2389,9 @@ export async function getKhataPeople(workspaceId = 1): Promise<KhataPerson[]> {
     workspace_id: number;
     name: string;
     phone: string;
+    handle?: string;
+    public_code?: string;
+    is_guest?: number;
     net_balance_paise: number;
     created_at: string;
   }>('SELECT * FROM khata_people WHERE workspace_id = ? ORDER BY id DESC', [workspaceId]);
@@ -2263,6 +2401,9 @@ export async function getKhataPeople(workspaceId = 1): Promise<KhataPerson[]> {
     workspaceId: r.workspace_id,
     name: r.name,
     phone: r.phone,
+    handle: r.handle ?? '',
+    publicCode: r.public_code ?? '',
+    isGuest: r.is_guest !== 0,
     netBalancePaise: r.net_balance_paise,
     createdAt: r.created_at,
   }));
@@ -2272,20 +2413,29 @@ export async function addKhataPerson(input: {
   workspaceId: number;
   name: string;
   phone?: string;
+  handle?: string;
+  publicCode?: string;
+  isGuest?: boolean;
 }): Promise<KhataPerson> {
   const db = await getDb();
   const now = new Date().toISOString();
   const cleanName = input.name.trim() || 'Person';
   const cleanPhone = (input.phone ?? '').trim();
+  const cleanHandle = (input.handle ?? '').trim().replace(/^@+/, '').toLowerCase();
+  const cleanCode = (input.publicCode ?? '').replace(/\s+/g, '').trim();
+  const isGuest = input.isGuest ?? (!cleanHandle && !cleanCode);
   const res = await db.runAsync(
-    'INSERT INTO khata_people (workspace_id, name, phone, net_balance_paise, created_at) VALUES (?, ?, ?, 0, ?)',
-    [input.workspaceId, cleanName, cleanPhone, now]
+    'INSERT INTO khata_people (workspace_id, name, phone, handle, public_code, is_guest, net_balance_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)',
+    [input.workspaceId, cleanName, cleanPhone, cleanHandle, cleanCode, isGuest ? 1 : 0, now]
   );
   return {
     id: res.lastInsertRowId,
     workspaceId: input.workspaceId,
     name: cleanName,
     phone: cleanPhone,
+    handle: cleanHandle,
+    publicCode: cleanCode,
+    isGuest,
     netBalancePaise: 0,
     createdAt: now,
   };
@@ -2992,4 +3142,345 @@ export async function importBusinessPartiesAtomic(
   });
 
   return newRows.length;
+}
+
+async function getBrokerCashBalancePaiseTx(
+  db: SQLite.SQLiteDatabase,
+  workspaceId: number
+): Promise<number> {
+  const row = await db.getFirstAsync<{ bal: number }>(
+    `SELECT COALESCE(SUM(
+      CASE
+        WHEN direction IN ('deposit', 'sale_credit') THEN amount_paise
+        WHEN direction IN ('withdraw', 'buy_debit') THEN -amount_paise
+        ELSE 0
+      END
+    ), 0) AS bal FROM broker_cash_events WHERE workspace_id = ?`,
+    [workspaceId]
+  );
+  return Math.max(0, row?.bal ?? 0);
+}
+
+export async function getInvestmentPortfolio(workspaceId = 1): Promise<{
+  mandates: InvestmentMandate[];
+  lots: InvestmentLot[];
+  disposals: InvestmentDisposal[];
+  brokerCashPaise: number;
+}> {
+  const db = await getDb();
+  const [mRows, lRows, dRows, brokerCashPaise] = await Promise.all([
+    db.getAllAsync<any>(
+      'SELECT * FROM investment_mandates WHERE workspace_id = ? ORDER BY id DESC',
+      [workspaceId]
+    ),
+    db.getAllAsync<any>(
+      'SELECT * FROM investment_lots WHERE workspace_id = ? ORDER BY id ASC',
+      [workspaceId]
+    ),
+    db.getAllAsync<any>(
+      'SELECT * FROM investment_disposals WHERE workspace_id = ? ORDER BY id DESC',
+      [workspaceId]
+    ),
+    getBrokerCashBalancePaiseTx(db, workspaceId),
+  ]);
+
+  return {
+    mandates: mRows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      symbol: r.symbol,
+      broker: r.broker,
+      accountId: r.account_id ?? null,
+      blockedPaise: r.blocked_paise,
+      allottedPaise: r.allotted_paise,
+      unitsAllotted: r.units_allotted,
+      status: r.status,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    })),
+    lots: lRows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      symbol: r.symbol,
+      broker: r.broker,
+      origin: r.origin,
+      totalUnits: r.total_units,
+      remainingUnits: r.remaining_units,
+      totalCostPaise: r.total_cost_paise,
+      remainingCostPaise: r.remaining_cost_paise,
+      feesPaise: r.fees_paise,
+      tradeDate: r.trade_date,
+      createdAt: r.created_at,
+    })),
+    disposals: dRows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      lotId: r.lot_id,
+      symbol: r.symbol,
+      unitsSold: r.units_sold,
+      grossProceedsPaise: r.gross_proceeds_paise,
+      sellFeesPaise: r.sell_fees_paise,
+      netProceedsPaise: r.net_proceeds_paise,
+      costReleasedPaise: r.cost_released_paise,
+      realisedGainPaise: r.realised_gain_paise,
+      tradeDate: r.trade_date,
+      createdAt: r.created_at,
+    })),
+    brokerCashPaise,
+  };
+}
+
+export async function applyIpoMandate(input: {
+  workspaceId: number;
+  symbol: string;
+  broker?: string;
+  accountId: number | null;
+  blockedRupees: number;
+}): Promise<void> {
+  const blockedPaise = toPaise(input.blockedRupees);
+  if (blockedPaise <= 0) throw new Error('Blocked IPO amount must be greater than 0.');
+  const symbol = input.symbol.trim().toUpperCase();
+  if (!symbol) throw new Error('IPO symbol is required.');
+  const broker = (input.broker ?? 'Groww').trim() || 'Groww';
+  const db = await getDb();
+  const now = new Date().toISOString();
+
+  await db.runAsync(
+    'INSERT INTO investment_mandates (workspace_id, symbol, broker, account_id, blocked_paise, allotted_paise, units_allotted, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)',
+    [input.workspaceId, symbol, broker, input.accountId, blockedPaise, 'blocked', now, now]
+  );
+}
+
+export async function updateIpoAllotment(input: {
+  mandateId: number;
+  allottedRupees: number;
+  unitsAllotted: number;
+  tradeDate?: string;
+}): Promise<void> {
+  const db = await getDb();
+  const now = new Date().toISOString();
+  const tradeDate = input.tradeDate ?? now.slice(0, 10);
+  const allottedPaise = toPaise(input.allottedRupees);
+  const units = Math.round(input.unitsAllotted);
+
+  await db.withTransactionAsync(async () => {
+    const m = await db.getFirstAsync<any>(
+      'SELECT * FROM investment_mandates WHERE id = ?',
+      [input.mandateId]
+    );
+    if (!m) throw new Error('IPO mandate not found.');
+    if (m.status !== 'blocked') throw new Error('Mandate is already finalized.');
+
+    if (allottedPaise <= 0 || units <= 0) {
+      await db.runAsync(
+        'UPDATE investment_mandates SET status = ?, allotted_paise = 0, units_allotted = 0, updated_at = ? WHERE id = ?',
+        ['released', now, m.id]
+      );
+      return;
+    }
+
+    if (allottedPaise > m.blocked_paise) {
+      throw new Error('Allotted amount cannot exceed blocked mandate amount.');
+    }
+
+    if (m.account_id) {
+      await db.runAsync(
+        'UPDATE accounts SET current_balance_paise = current_balance_paise - ? WHERE id = ?',
+        [allottedPaise, m.account_id]
+      );
+    }
+
+    await db.runAsync(
+      'INSERT INTO investment_lots (workspace_id, symbol, broker, origin, total_units, remaining_units, total_cost_paise, remaining_cost_paise, fees_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)',
+      [m.workspace_id, m.symbol, m.broker, 'ipo', units, units, allottedPaise, allottedPaise, tradeDate, now]
+    );
+
+    await db.runAsync(
+      'UPDATE investment_mandates SET status = ?, allotted_paise = ?, units_allotted = ?, updated_at = ? WHERE id = ?',
+      ['allotted', allottedPaise, units, now, m.id]
+    );
+  });
+}
+
+export async function buyInvestmentLot(input: {
+  workspaceId: number;
+  symbol: string;
+  broker?: string;
+  units: number;
+  totalCostRupees: number;
+  feesRupees?: number;
+  fundingSource: 'bank' | 'broker_cash';
+  accountId?: number | null;
+  tradeDate?: string;
+}): Promise<void> {
+  const symbol = input.symbol.trim().toUpperCase();
+  if (!symbol) throw new Error('Instrument symbol is required.');
+  const units = Math.round(input.units);
+  if (units <= 0) throw new Error('Units must be greater than 0.');
+  const costPaise = toPaise(input.totalCostRupees);
+  const feesPaise = toPaise(input.feesRupees ?? 0);
+  const totalOutflow = costPaise + feesPaise;
+  if (totalOutflow <= 0) throw new Error('Purchase cost must be greater than 0.');
+
+  const broker = (input.broker ?? 'Groww').trim() || 'Groww';
+  const db = await getDb();
+  const now = new Date().toISOString();
+  const tradeDate = input.tradeDate ?? now.slice(0, 10);
+
+  await db.withTransactionAsync(async () => {
+    if (input.fundingSource === 'broker_cash') {
+      const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId);
+      if (avail < totalOutflow) {
+        throw new Error('Insufficient settled broker cash.');
+      }
+      await db.runAsync(
+        'INSERT INTO broker_cash_events (workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)',
+        [input.workspaceId, broker, 'buy_debit', totalOutflow, `Buy ${units} ${symbol}`, tradeDate, now]
+      );
+    } else if (input.accountId) {
+      await db.runAsync(
+        'UPDATE accounts SET current_balance_paise = current_balance_paise - ? WHERE id = ?',
+        [totalOutflow, input.accountId]
+      );
+    }
+
+    await db.runAsync(
+      'INSERT INTO investment_lots (workspace_id, symbol, broker, origin, total_units, remaining_units, total_cost_paise, remaining_cost_paise, fees_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [input.workspaceId, symbol, broker, 'market', units, units, totalOutflow, totalOutflow, feesPaise, tradeDate, now]
+    );
+  });
+}
+
+export async function sellInvestmentUnits(input: {
+  workspaceId: number;
+  symbol: string;
+  unitsToSell: number;
+  grossProceedsRupees: number;
+  sellFeesRupees?: number;
+  tradeDate?: string;
+}): Promise<void> {
+  const symbol = input.symbol.trim().toUpperCase();
+  const grossPaise = toPaise(input.grossProceedsRupees);
+  const feesPaise = toPaise(input.sellFeesRupees ?? 0);
+  const db = await getDb();
+  const now = new Date().toISOString();
+  const tradeDate = input.tradeDate ?? now.slice(0, 10);
+
+  await db.withTransactionAsync(async () => {
+    const rows = await db.getAllAsync<any>(
+      'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND remaining_units > 0 ORDER BY id ASC',
+      [input.workspaceId, symbol]
+    );
+    const lots: InvestmentLot[] = rows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      symbol: r.symbol,
+      broker: r.broker,
+      origin: r.origin,
+      totalUnits: r.total_units,
+      remainingUnits: r.remaining_units,
+      totalCostPaise: r.total_cost_paise,
+      remainingCostPaise: r.remaining_cost_paise,
+      feesPaise: r.fees_paise,
+      tradeDate: r.trade_date,
+      createdAt: r.created_at,
+    }));
+
+    const sale = calculateLotDisposal({
+      lots,
+      unitsToSell: input.unitsToSell,
+      grossProceedsPaise: grossPaise,
+      sellFeesPaise: feesPaise,
+    });
+
+    for (const alloc of sale.allocations) {
+      await db.runAsync(
+        'UPDATE investment_lots SET remaining_units = ?, remaining_cost_paise = ? WHERE id = ?',
+        [alloc.newRemainingUnits, alloc.newRemainingCostPaise, alloc.lotId]
+      );
+    }
+
+    const firstLotId = sale.allocations[0]?.lotId ?? 0;
+    const broker = lots[0]?.broker ?? 'Groww';
+
+    await db.runAsync(
+      'INSERT INTO investment_disposals (workspace_id, lot_id, symbol, units_sold, gross_proceeds_paise, sell_fees_paise, net_proceeds_paise, cost_released_paise, realised_gain_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        input.workspaceId,
+        firstLotId,
+        symbol,
+        sale.unitsSold,
+        sale.grossProceedsPaise,
+        sale.sellFeesPaise,
+        sale.netProceedsPaise,
+        sale.costReleasedPaise,
+        sale.realisedGainPaise,
+        tradeDate,
+        now,
+      ]
+    );
+
+    if (sale.netProceedsPaise > 0) {
+      await db.runAsync(
+        'INSERT INTO broker_cash_events (workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)',
+        [
+          input.workspaceId,
+          broker,
+          'sale_credit',
+          sale.netProceedsPaise,
+          `Sold ${sale.unitsSold} ${symbol}`,
+          tradeDate,
+          now,
+        ]
+      );
+    }
+  });
+}
+
+export async function transferBrokerCash(input: {
+  workspaceId: number;
+  direction: 'deposit' | 'withdraw';
+  amountRupees: number;
+  accountId: number;
+  broker?: string;
+  note?: string;
+}): Promise<void> {
+  const amountPaise = toPaise(input.amountRupees);
+  if (amountPaise <= 0) throw new Error('Transfer amount must be greater than 0.');
+  const broker = (input.broker ?? 'Groww').trim() || 'Groww';
+  const db = await getDb();
+  const now = new Date().toISOString();
+  const date = now.slice(0, 10);
+
+  await db.withTransactionAsync(async () => {
+    if (input.direction === 'deposit') {
+      await db.runAsync(
+        'UPDATE accounts SET current_balance_paise = current_balance_paise - ? WHERE id = ?',
+        [amountPaise, input.accountId]
+      );
+    } else {
+      const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId);
+      if (avail < amountPaise) {
+        throw new Error('Insufficient settled broker cash to withdraw.');
+      }
+      await db.runAsync(
+        'UPDATE accounts SET current_balance_paise = current_balance_paise + ? WHERE id = ?',
+        [amountPaise, input.accountId]
+      );
+    }
+
+    await db.runAsync(
+      'INSERT INTO broker_cash_events (workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        input.workspaceId,
+        broker,
+        input.direction,
+        amountPaise,
+        input.accountId,
+        (input.note ?? '').trim() || (input.direction === 'deposit' ? 'Bank → Broker' : 'Broker → Bank'),
+        date,
+        now,
+      ]
+    );
+  });
 }
