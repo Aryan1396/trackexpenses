@@ -30,6 +30,7 @@ import { fromPaise, parseStrictRupeesToPaise, parseStrictUnits, toPaise } from '
 import { buildJournalPostings, EntryKind } from '../domain/accounting';
 import { PaymentDirection, validateClassification } from '../domain/classification';
 import { calculateLotDisposal } from '../domain/investments';
+import { validateBackupSnapshot } from '../domain/backupValidator';
 import { BudgetTemplateId, clampPaydayDay, SalaryPlanConfig, validateSalaryPercentages } from '../domain/salaryPlan';
 import { calculateSplitBreakdown, SplitMethod } from '../domain/splitting';
 import { ParsedPartyImportRow } from '../domain/importReconcile';
@@ -362,6 +363,16 @@ export async function initDatabase(): Promise<void> {
       allocated_amount_paise INTEGER NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS confirmed_payment_identities (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL,
+      account_id INTEGER NOT NULL,
+      reference_id TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK(direction IN ('credit', 'debit')),
+      payment_network TEXT NOT NULL DEFAULT 'UPI',
+      created_at TEXT NOT NULL,
+      UNIQUE(workspace_id, account_id, reference_id, direction)
+    );
   `);
 
   try {
@@ -691,6 +702,46 @@ async function migrateToV2(db: SQLite.SQLiteDatabase): Promise<void> {
       [new Date().toISOString()]
     );
   });
+
+  // Migration v3: Upgrade existing repayment_allocations where split_expense_id was NOT NULL
+  const allocCols = await db.getAllAsync<{ name: string; notnull: number }>(
+    'PRAGMA table_info(repayment_allocations)'
+  );
+  const splitCol = allocCols.find((c) => c.name === 'split_expense_id');
+  const hasKhataCol = allocCols.some((c) => c.name === 'khata_entry_id');
+  if ((splitCol && splitCol.notnull === 1) || !hasKhataCol) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        CREATE TABLE repayment_allocations_v3 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          workspace_id INTEGER NOT NULL,
+          repayment_id INTEGER NOT NULL,
+          split_expense_id INTEGER,
+          khata_entry_id INTEGER,
+          person_id INTEGER NOT NULL,
+          allocated_amount_paise INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+      `);
+      if (hasKhataCol) {
+        await db.execAsync(`
+          INSERT INTO repayment_allocations_v3 (id, workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at)
+          SELECT id, workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at FROM repayment_allocations;
+        `);
+      } else {
+        await db.execAsync(`
+          INSERT INTO repayment_allocations_v3 (id, workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at)
+          SELECT id, workspace_id, repayment_id, split_expense_id, NULL, person_id, allocated_amount_paise, created_at FROM repayment_allocations;
+        `);
+      }
+      await db.execAsync('DROP TABLE repayment_allocations;');
+      await db.execAsync('ALTER TABLE repayment_allocations_v3 RENAME TO repayment_allocations;');
+      await db.runAsync(
+        'INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (3, ?)',
+        [new Date().toISOString()]
+      );
+    });
+  }
 }
 
 export async function getCategories(): Promise<Category[]> {
@@ -1493,13 +1544,14 @@ export async function approvePendingTransaction(
       amount_paise?: number | null;
       direction?: PaymentDirection;
       account_id?: number | null;
+      reference_id?: string;
       status?: string;
       payment_mode: PaymentMode;
       note: string;
       date: string;
       created_at: string;
     }>(
-      "SELECT id, amount, amount_paise, direction, account_id, COALESCE(status, 'pending') as status, payment_mode, note, date, created_at FROM pending_transactions WHERE id = ?",
+      "SELECT id, amount, amount_paise, direction, account_id, COALESCE(reference_id, '') as reference_id, COALESCE(status, 'pending') as status, payment_mode, note, date, created_at FROM pending_transactions WHERE id = ?",
       [pendingId]
     );
     if (!row || row.status !== 'pending') return;
@@ -1511,6 +1563,13 @@ export async function approvePendingTransaction(
     const createdAt = row.created_at || new Date().toISOString();
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = options?.workspaceId ?? defaults.workspaceId;
+    if (
+      (row.direction === 'credit' || row.direction === 'debit') &&
+      options?.direction &&
+      options.direction !== row.direction
+    ) {
+      throw new Error(`Cannot override confirmed ${row.direction} payment direction.`);
+    }
     const effectiveDirection: PaymentDirection = options?.direction ?? row.direction ?? 'unknown';
     const entryKind: EntryKind =
       options?.entryKind ?? (effectiveDirection === 'credit' ? 'income' : 'expense');
@@ -1576,65 +1635,139 @@ export async function approvePendingTransaction(
     const uiType: EntryType = entryKind === 'income' || entryKind === 'refund' ? 'income' : 'expense';
     const accountHint = options?.accountId !== undefined ? options.accountId : row.account_id;
     let accountId: number;
+    const isModeCompatible = (kind: Account['kind']) =>
+      row.payment_mode === 'Cash'
+        ? kind === 'cash'
+        : row.payment_mode === 'Card'
+        ? kind === 'credit_card'
+        : kind === 'bank' || kind === 'savings' || kind === 'current' || kind === 'wallet';
+
     if (accountHint != null) {
-      const explicitAcc = await db.getFirstAsync<{ id: number }>(
-        'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+      const explicitAcc = await db.getFirstAsync<{ id: number; kind: Account['kind'] }>(
+        'SELECT id, kind FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
         [accountHint, workspaceId]
       );
       if (!explicitAcc) {
         throw new Error('Selected payment account is invalid, archived, or belongs to another workspace.');
       }
+      if (!isModeCompatible(explicitAcc.kind)) {
+        throw new Error(`Account type "${explicitAcc.kind}" is incompatible with ${row.payment_mode}.`);
+      }
       accountId = explicitAcc.id;
     } else {
-      accountId = await resolveDefaultAccountId(db, workspaceId, row.payment_mode, null);
+      const compatibleRows = await db.getAllAsync<{ id: number; kind: Account['kind'] }>(
+        'SELECT id, kind FROM accounts WHERE workspace_id = ? AND is_archived = 0 ORDER BY id ASC',
+        [workspaceId]
+      );
+      const matching = compatibleRows.filter((a) => isModeCompatible(a.kind));
+      if (matching.length > 1) {
+        throw new Error('Multiple compatible accounts exist; select the payment account.');
+      }
+      accountId = matching[0]?.id ?? (await resolveDefaultAccountId(db, workspaceId, row.payment_mode, null));
+    }
+
+    if (row.reference_id) {
+      const dirKey = effectiveDirection === 'credit' ? 'credit' : 'debit';
+      try {
+        await db.runAsync(
+          'INSERT INTO confirmed_payment_identities (workspace_id, account_id, reference_id, direction, payment_network, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [workspaceId, accountId, row.reference_id, dirKey, row.payment_mode, createdAt]
+        );
+      } catch {
+        throw new Error('Duplicate payment reference: this payment has already been processed.');
+      }
     }
 
     if (entryKind === 'loan_repayment_received') {
       if (!options?.personId) {
         throw new Error('Select which friend made this repayment.');
       }
-      const ownedPerson = await db.getFirstAsync<{ id: number; net_balance_paise: number }>(
-        'SELECT id, net_balance_paise FROM khata_people WHERE id = ? AND workspace_id = ?',
-        [options.personId, workspaceId]
+      await recordRepaymentTx(db, {
+        workspaceId,
+        personId: options.personId,
+        direction: 'you_received',
+        amountPaise,
+        paymentMode: row.payment_mode,
+        accountId,
+        note: finalNote,
+        dateStr: row.date,
+        createdAt,
+        targetObligationId: options.targetObligationId,
+      });
+      await db.runAsync("UPDATE pending_transactions SET status = 'approved' WHERE id = ?", [pendingId]);
+      approved = true;
+      return;
+    }
+
+    if (entryKind === 'loan_given' || entryKind === 'loan_borrowed' || entryKind === 'loan_repayment_paid') {
+      if (!options?.personId) {
+        throw new Error('Select which friend this entry belongs to.');
+      }
+      const dir: KhataDirection =
+        entryKind === 'loan_given'
+          ? 'you_gave'
+          : entryKind === 'loan_borrowed'
+          ? 'you_borrowed'
+          : 'you_repaid';
+      await recordRepaymentTx(db, {
+        workspaceId,
+        personId: options.personId,
+        direction: dir,
+        amountPaise,
+        paymentMode: row.payment_mode,
+        accountId,
+        note: finalNote,
+        dateStr: row.date,
+        createdAt,
+      });
+      await db.runAsync("UPDATE pending_transactions SET status = 'approved' WHERE id = ?", [pendingId]);
+      approved = true;
+      return;
+    }
+
+    if (entryKind === 'investment_purchase') {
+      const sym = (finalNote.split(/\s+/)[0] || 'INVEST').toUpperCase().slice(0, 16);
+      const lotRes = await db.runAsync(
+        'INSERT INTO investment_lots (workspace_id, symbol, broker, origin, total_units, remaining_units, total_cost_paise, remaining_cost_paise, fees_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)',
+        [workspaceId, sym, 'Groww', 'market', 1, 1, amountPaise, amountPaise, row.date, createdAt]
       );
-      if (!ownedPerson || ownedPerson.net_balance_paise <= 0) {
-        throw new Error('Selected friend does not have an open receivable balance.');
+      await writeBalancedJournalForTxn(db, {
+        workspaceId,
+        transactionId: null,
+        kind: 'investment_purchase',
+        amountPaise,
+        accountId,
+        note: finalNote,
+        date: row.date,
+        createdAt,
+        idempotencyKey: `inv-pending-lot-${lotRes.lastInsertRowId}`,
+      });
+      await recalculateAllAccountBalances(db);
+      await db.runAsync("UPDATE pending_transactions SET status = 'approved' WHERE id = ?", [pendingId]);
+      approved = true;
+      return;
+    }
+
+    if (entryKind === 'investment_withdrawal') {
+      const brokerCash = await getBrokerCashBalancePaiseTx(db, workspaceId);
+      if (brokerCash < amountPaise) {
+        throw new Error('No settled broker cash or matched investment holding for this withdrawal.');
       }
-      if (amountPaise > ownedPerson.net_balance_paise) {
-        throw new Error('Repayment exceeds friend outstanding balance.');
-      }
-      const openObs = await getOpenObligationsForPersonTx(db, options.personId, workspaceId, row.date);
-      if (openObs.length > 1 && !options.targetObligationId) {
-        throw new Error('Multiple open obligations exist for this friend; select which obligation to settle.');
-      }
-      const targetOb = options.targetObligationId
-        ? openObs.find((o) => o.khataEntryId === options.targetObligationId)
-        : openObs[0];
-      const khataRes = await db.runAsync(
-        "INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, 'you_received', ?, ?, ?, ?, ?)",
-        [workspaceId, options.personId, amountPaise, row.payment_mode, finalNote, row.date, createdAt]
+      const evRes = await db.runAsync(
+        'INSERT INTO broker_cash_events (workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [workspaceId, 'Groww', 'withdraw', amountPaise, accountId, finalNote, row.date, createdAt]
       );
-      if (targetOb) {
-        await db.runAsync(
-          'INSERT INTO repayment_allocations (workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [workspaceId, khataRes.lastInsertRowId, targetOb.splitExpenseId ?? null, targetOb.khataEntryId, options.personId, Math.min(amountPaise, targetOb.outstandingAmountPaise), createdAt]
-        );
-      }
-      await db.runAsync(
-        'UPDATE khata_people SET net_balance_paise = net_balance_paise - ? WHERE id = ?',
-        [amountPaise, options.personId]
-      );
-      const postings = buildJournalPostings({ kind: 'loan_repayment_received', amountPaise, accountId });
-      const ledgerRes = await db.runAsync(
-        "INSERT INTO ledger_entries (workspace_id, entry_kind, total_paise, party_id, note, date, created_at) VALUES (?, 'loan_repayment_received', ?, ?, ?, ?, ?)",
-        [workspaceId, amountPaise, options.personId, finalNote, row.date, createdAt]
-      );
-      for (const line of postings) {
-        await db.runAsync(
-          'INSERT INTO ledger_postings (entry_id, account_id, ledger_bucket, delta_paise, created_at) VALUES (?, ?, ?, ?, ?)',
-          [ledgerRes.lastInsertRowId, line.accountId, line.bucket, line.deltaPaise, createdAt]
-        );
-      }
+      await writeBalancedJournalForTxn(db, {
+        workspaceId,
+        transactionId: null,
+        kind: 'investment_withdrawal',
+        amountPaise,
+        accountId,
+        note: finalNote,
+        date: row.date,
+        createdAt,
+        idempotencyKey: `inv-pending-wd-${evRes.lastInsertRowId}`,
+      });
       await recalculateAllAccountBalances(db);
       await db.runAsync("UPDATE pending_transactions SET status = 'approved' WHERE id = ?", [pendingId]);
       approved = true;
@@ -1844,12 +1977,11 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
 export async function restoreBackupSnapshot(
   payload: TrackerBackupPayload
 ): Promise<void> {
-  if (!payload || !Array.isArray(payload.categories) || !Array.isArray(payload.transactions)) {
-    throw new Error('Invalid backup file format.');
-  }
+  const validation = validateBackupSnapshot(payload);
 
   const db = await getDb();
   await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM confirmed_payment_identities');
     await db.runAsync('DELETE FROM ledger_postings');
     await db.runAsync('DELETE FROM ledger_entries');
     await db.runAsync('DELETE FROM transactions');
@@ -2137,6 +2269,19 @@ export async function restoreBackupSnapshot(
     const fkErrors = await db.getAllAsync<any>('PRAGMA foreign_key_check');
     if (fkErrors.length > 0) {
       throw new Error('Backup failed foreign key integrity check.');
+    }
+
+    if (validation.needsHistoricalReconciliation) {
+      await db.runAsync(
+        'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, NULL, ?, ?, ?)',
+        [
+          defaults.workspaceId,
+          'backup_restore',
+          'historical_reconciliation_needed',
+          JSON.stringify({ version: payload.version ?? 1 }),
+          new Date().toISOString(),
+        ]
+      );
     }
 
     await recalculateAllAccountBalances(db);
@@ -2792,6 +2937,212 @@ export async function getOpenObligationsForPerson(
   return getOpenObligationsForPersonTx(db, personId, workspaceId, asOfDate);
 }
 
+async function recordRepaymentTx(
+  db: SQLite.SQLiteDatabase,
+  input: {
+    workspaceId: number;
+    personId: number;
+    direction: KhataDirection;
+    amountPaise: number;
+    paymentMode: PaymentMode;
+    accountId?: number | null;
+    note: string;
+    dateStr: string;
+    createdAt: string;
+    allowExcess?: boolean;
+    targetObligationId?: number | null;
+    allocations?: Array<{ khataEntryId: number; amountPaise: number }>;
+  }
+): Promise<void> {
+  if (!Number.isSafeInteger(input.amountPaise) || input.amountPaise <= 0) {
+    throw new Error('Amount must be a positive safe integer in paise.');
+  }
+
+  const ownedPerson = await db.getFirstAsync<{ id: number; net_balance_paise: number }>(
+    'SELECT id, net_balance_paise FROM khata_people WHERE id = ? AND workspace_id = ?',
+    [input.personId, input.workspaceId]
+  );
+  if (!ownedPerson) {
+    throw new Error('Khata person must belong to the active workspace.');
+  }
+
+  let resolvedAllocations: Array<{
+    khataEntryId: number;
+    splitExpenseId: number | null;
+    amountPaise: number;
+  }> = [];
+
+  if (input.direction === 'you_received') {
+    if (ownedPerson.net_balance_paise <= 0) {
+      throw new Error('This person does not owe you anything to repay.');
+    }
+    if (input.amountPaise > ownedPerson.net_balance_paise && !input.allowExcess) {
+      throw new Error(
+        `Repayment exceeds what they owe you (${fromPaise(ownedPerson.net_balance_paise).toFixed(2)}).`
+      );
+    }
+
+    const openObligations = await getOpenObligationsForPersonTx(
+      db,
+      input.personId,
+      input.workspaceId,
+      input.dateStr
+    );
+
+    if (openObligations.length === 0) {
+      throw new Error('No eligible open obligation exists on or before this repayment date.');
+    }
+
+    if (Array.isArray(input.allocations) && input.allocations.length > 0) {
+      // Aggregate duplicate obligation IDs before validating against outstanding amounts
+      const aggregated = new Map<number, number>();
+      let sum = 0;
+      for (const a of input.allocations) {
+        if (!Number.isSafeInteger(a.amountPaise) || a.amountPaise <= 0) {
+          throw new Error('Every allocation must be a positive whole paise integer.');
+        }
+        aggregated.set(a.khataEntryId, (aggregated.get(a.khataEntryId) ?? 0) + a.amountPaise);
+        sum += a.amountPaise;
+      }
+      if (sum !== input.amountPaise && !input.allowExcess) {
+        throw new Error('Allocated total must exactly equal the repayment amount.');
+      }
+      for (const [obId, totalAlloc] of aggregated.entries()) {
+        const ob = openObligations.find((o) => o.khataEntryId === obId);
+        if (!ob) {
+          throw new Error('Selected obligation does not exist or is dated after this repayment.');
+        }
+        if (totalAlloc > ob.outstandingAmountPaise) {
+          throw new Error('Allocated amount exceeds obligation outstanding balance.');
+        }
+        resolvedAllocations.push({
+          khataEntryId: ob.khataEntryId,
+          splitExpenseId: ob.splitExpenseId,
+          amountPaise: totalAlloc,
+        });
+      }
+    } else if (typeof input.targetObligationId === 'number') {
+      const ob = openObligations.find((o) => o.khataEntryId === input.targetObligationId);
+      if (!ob) {
+        throw new Error('Selected obligation is not eligible on or before this repayment date.');
+      }
+      if (input.amountPaise > ob.outstandingAmountPaise && !input.allowExcess) {
+        throw new Error('Repayment exceeds selected obligation balance.');
+      }
+      resolvedAllocations.push({
+        khataEntryId: ob.khataEntryId,
+        splitExpenseId: ob.splitExpenseId,
+        amountPaise: Math.min(input.amountPaise, ob.outstandingAmountPaise),
+      });
+    } else {
+      if (openObligations.length > 1) {
+        throw new Error(
+          'Multiple open obligations exist for this person. Select which obligation to apply this repayment to.'
+        );
+      }
+      const ob = openObligations[0];
+      if (input.amountPaise > ob.outstandingAmountPaise && !input.allowExcess) {
+        throw new Error(
+          `Repayment exceeds eligible obligation balance (${fromPaise(ob.outstandingAmountPaise).toFixed(2)}).`
+        );
+      }
+      resolvedAllocations.push({
+        khataEntryId: ob.khataEntryId,
+        splitExpenseId: ob.splitExpenseId,
+        amountPaise: Math.min(input.amountPaise, ob.outstandingAmountPaise),
+      });
+    }
+  } else if (input.direction === 'you_repaid') {
+    if (ownedPerson.net_balance_paise >= 0) {
+      throw new Error('You do not owe this person anything to repay.');
+    }
+    const owed = Math.abs(ownedPerson.net_balance_paise);
+    if (input.amountPaise > owed && !input.allowExcess) {
+      throw new Error(
+        `Repayment exceeds what you owe them (${fromPaise(owed).toFixed(2)}).`
+      );
+    }
+  }
+
+  const entryRes = await db.runAsync(
+    'INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    [
+      input.workspaceId,
+      input.personId,
+      input.direction,
+      input.amountPaise,
+      input.paymentMode,
+      input.note,
+      input.dateStr,
+      input.createdAt,
+    ]
+  );
+
+  for (const alloc of resolvedAllocations) {
+    await db.runAsync(
+      'INSERT INTO repayment_allocations (workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [
+        input.workspaceId,
+        entryRes.lastInsertRowId,
+        alloc.splitExpenseId ?? null,
+        alloc.khataEntryId,
+        input.personId,
+        alloc.amountPaise,
+        input.createdAt,
+      ]
+    );
+  }
+
+  const deltaPaise = khataDirectionToDeltaPaise(input.direction, input.amountPaise);
+  await db.runAsync(
+    'UPDATE khata_people SET net_balance_paise = net_balance_paise + ? WHERE id = ?',
+    [deltaPaise, input.personId]
+  );
+
+  const accountId = await resolveDefaultAccountId(
+    db,
+    input.workspaceId,
+    input.paymentMode,
+    input.accountId
+  );
+  const kind = khataDirectionToEntryKind(input.direction);
+  const postings = buildJournalPostings({
+    kind,
+    amountPaise: input.amountPaise,
+    accountId,
+  });
+  const ledgerRes = await db.runAsync(
+    'INSERT INTO ledger_entries (workspace_id, entry_kind, total_paise, party_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [
+      input.workspaceId,
+      kind,
+      input.amountPaise,
+      input.personId,
+      input.note || input.direction,
+      input.dateStr,
+      input.createdAt,
+    ]
+  );
+  for (const line of postings) {
+    await db.runAsync(
+      'INSERT INTO ledger_postings (entry_id, account_id, ledger_bucket, delta_paise, created_at) VALUES (?, ?, ?, ?, ?)',
+      [ledgerRes.lastInsertRowId, line.accountId, line.bucket, line.deltaPaise, input.createdAt]
+    );
+  }
+  await recalculateAllAccountBalances(db);
+  await db.runAsync(
+    'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [
+      input.workspaceId,
+      'khata_entry',
+      entryRes.lastInsertRowId,
+      'created',
+      JSON.stringify({ personId: input.personId, direction: input.direction, amountPaise: input.amountPaise }),
+      input.createdAt,
+    ]
+  );
+}
+
 export async function addKhataEntry(input: {
   workspaceId: number;
   personId: number;
@@ -2817,162 +3168,20 @@ export async function addKhataEntry(input: {
   const note = (input.note ?? '').trim();
 
   await db.withTransactionAsync(async () => {
-    const ownedPerson = await db.getFirstAsync<{ id: number; net_balance_paise: number }>(
-      'SELECT id, net_balance_paise FROM khata_people WHERE id = ? AND workspace_id = ?',
-      [input.personId, input.workspaceId]
-    );
-    if (!ownedPerson) {
-      throw new Error('Khata person must belong to the active workspace.');
-    }
-
-    let resolvedAllocations: Array<{
-      khataEntryId: number;
-      splitExpenseId: number | null;
-      amountPaise: number;
-    }> = [];
-
-    if (input.direction === 'you_received') {
-      if (ownedPerson.net_balance_paise <= 0) {
-        throw new Error('This person does not owe you anything to repay.');
-      }
-      if (amountPaise > ownedPerson.net_balance_paise && !input.allowExcess) {
-        throw new Error(
-          `Repayment exceeds what they owe you (${fromPaise(ownedPerson.net_balance_paise).toFixed(2)}).`
-        );
-      }
-
-      const openObligations = await getOpenObligationsForPersonTx(
-        db,
-        input.personId,
-        input.workspaceId,
-        dateStr
-      );
-
-      if (Array.isArray(input.allocations) && input.allocations.length > 0) {
-        let sum = 0;
-        for (const a of input.allocations) {
-          const ob = openObligations.find((o) => o.khataEntryId === a.khataEntryId);
-          if (!ob) {
-            throw new Error('Selected obligation is not open on or before this repayment date.');
-          }
-          if (a.amountPaise <= 0 || a.amountPaise > ob.outstandingAmountPaise) {
-            throw new Error('Allocated amount exceeds obligation outstanding balance.');
-          }
-          sum += a.amountPaise;
-          resolvedAllocations.push({
-            khataEntryId: ob.khataEntryId,
-            splitExpenseId: ob.splitExpenseId,
-            amountPaise: a.amountPaise,
-          });
-        }
-        if (sum > amountPaise) {
-          throw new Error('Allocated total cannot exceed repayment amount.');
-        }
-      } else if (typeof input.targetObligationId === 'number') {
-        const ob = openObligations.find((o) => o.khataEntryId === input.targetObligationId);
-        if (!ob) {
-          throw new Error('Selected obligation is not eligible on or before this repayment date.');
-        }
-        if (amountPaise > ob.outstandingAmountPaise && !input.allowExcess) {
-          throw new Error('Repayment exceeds selected obligation balance.');
-        }
-        resolvedAllocations.push({
-          khataEntryId: ob.khataEntryId,
-          splitExpenseId: ob.splitExpenseId,
-          amountPaise: Math.min(amountPaise, ob.outstandingAmountPaise),
-        });
-      } else {
-        if (openObligations.length > 1) {
-          throw new Error(
-            'Multiple open obligations exist for this person. Select which obligation to apply this repayment to.'
-          );
-        }
-        if (openObligations.length === 1) {
-          const ob = openObligations[0];
-          if (amountPaise > ob.outstandingAmountPaise && !input.allowExcess) {
-            throw new Error(
-              `Repayment exceeds eligible obligation balance (${fromPaise(ob.outstandingAmountPaise).toFixed(2)}).`
-            );
-          }
-          resolvedAllocations.push({
-            khataEntryId: ob.khataEntryId,
-            splitExpenseId: ob.splitExpenseId,
-            amountPaise: Math.min(amountPaise, ob.outstandingAmountPaise),
-          });
-        }
-      }
-    } else if (input.direction === 'you_repaid') {
-      if (ownedPerson.net_balance_paise >= 0) {
-        throw new Error('You do not owe this person anything to repay.');
-      }
-      const owed = Math.abs(ownedPerson.net_balance_paise);
-      if (amountPaise > owed && !input.allowExcess) {
-        throw new Error(
-          `Repayment exceeds what you owe them (${fromPaise(owed).toFixed(2)}).`
-        );
-      }
-    }
-
-    const entryRes = await db.runAsync(
-      'INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [input.workspaceId, input.personId, input.direction, amountPaise, mode, note, dateStr, now]
-    );
-
-    for (const alloc of resolvedAllocations) {
-      await db.runAsync(
-        'INSERT INTO repayment_allocations (workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [
-          input.workspaceId,
-          entryRes.lastInsertRowId,
-          alloc.splitExpenseId ?? null,
-          alloc.khataEntryId,
-          input.personId,
-          alloc.amountPaise,
-          now,
-        ]
-      );
-    }
-
-    const deltaPaise = khataDirectionToDeltaPaise(input.direction, amountPaise);
-    await db.runAsync(
-      'UPDATE khata_people SET net_balance_paise = net_balance_paise + ? WHERE id = ?',
-      [deltaPaise, input.personId]
-    );
-
-    const accountId = await resolveDefaultAccountId(
-      db,
-      input.workspaceId,
-      mode,
-      input.accountId
-    );
-    const kind = khataDirectionToEntryKind(input.direction);
-    const postings = buildJournalPostings({
-      kind,
+    await recordRepaymentTx(db, {
+      workspaceId: input.workspaceId,
+      personId: input.personId,
+      direction: input.direction,
       amountPaise,
-      accountId,
+      paymentMode: mode,
+      accountId: input.accountId,
+      note,
+      dateStr,
+      createdAt: now,
+      allowExcess: input.allowExcess,
+      targetObligationId: input.targetObligationId,
+      allocations: input.allocations,
     });
-    const ledgerRes = await db.runAsync(
-      'INSERT INTO ledger_entries (workspace_id, entry_kind, total_paise, party_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [input.workspaceId, kind, amountPaise, input.personId, note || input.direction, dateStr, now]
-    );
-    for (const line of postings) {
-      await db.runAsync(
-        'INSERT INTO ledger_postings (entry_id, account_id, ledger_bucket, delta_paise, created_at) VALUES (?, ?, ?, ?, ?)',
-        [ledgerRes.lastInsertRowId, line.accountId, line.bucket, line.deltaPaise, now]
-      );
-    }
-    await recalculateAllAccountBalances(db);
-    await db.runAsync(
-      'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [
-        input.workspaceId,
-        'khata_entry',
-        entryRes.lastInsertRowId,
-        'created',
-        JSON.stringify({ personId: input.personId, direction: input.direction, amountPaise }),
-        now,
-      ]
-    );
   });
 }
 

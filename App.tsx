@@ -49,6 +49,7 @@ import {
   getKhataEntries,
   getKhataPeople,
   getMerchantRules,
+  getOpenObligationsForPerson,
   getPendingTransactions,
   getRecurringBills,
   getSalaryPlan,
@@ -806,6 +807,7 @@ function TackerAppContent() {
                 activeWorkspaceId={settings.activeWorkspaceId ?? 1}
                 pendingTransactions={pendingTransactions}
                 khataPeople={khataPeople}
+                onLoadOpenObligations={getOpenObligationsForPerson}
                 onApprovePending={async (pendingId, categoryId, remark, options) => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                   await approvePendingTransaction(pendingId, categoryId, remark, options);

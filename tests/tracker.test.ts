@@ -40,7 +40,11 @@ import {
   calculateLotDisposal,
   summarizePortfolio,
 } from '../src/domain/investments.ts';
-import { computeFinancialSummary } from '../src/domain/financialSummary.ts';
+import {
+  computeFinancialSummary,
+  getSpendingContributionPaise,
+} from '../src/domain/financialSummary.ts';
+import { validateBackupSnapshot } from '../src/domain/backupValidator.ts';
 import {
   getAvailableKindsForDirection,
   validateClassification,
@@ -976,4 +980,64 @@ test('Regression: Classification policy blocks incompatible direction/kind combi
   assert.equal(debitOpts.includes('refund'), false);
   assert.equal(creditOpts.includes('refund'), true);
   assert.equal(creditOpts.includes('loan_repayment_received'), true);
+});
+
+test('Regression: Shared getSpendingContributionPaise & validateBackupSnapshot invariants', () => {
+  assert.equal(
+    getSpendingContributionPaise({ id: 1, amount: 100, amountPaise: 10000, type: 'expense', entryKind: 'expense', categoryId: 1, paymentMode: 'UPI', note: 'Food', date: '2026-12-01', createdAt: '' }),
+    10000
+  );
+  assert.equal(
+    getSpendingContributionPaise({ id: 2, amount: 30, amountPaise: 3000, type: 'income', entryKind: 'refund', categoryId: 1, paymentMode: 'UPI', note: 'Refund', date: '2026-12-01', createdAt: '' }),
+    -3000
+  );
+  for (const kind of ['investment_purchase', 'loan_given', 'loan_repayment_received', 'self_transfer', 'wallet_topup'] as const) {
+    assert.equal(
+      getSpendingContributionPaise({ id: 3, amount: 500, amountPaise: 50000, type: 'expense', entryKind: kind, categoryId: 1, paymentMode: 'UPI', note: 'Non-spend', date: '2026-12-01', createdAt: '' }),
+      0
+    );
+  }
+
+  const base = {
+    version: 3,
+    categories: [{ id: 1 }],
+    transactions: [],
+    workspaces: [{ id: 1 }],
+    khataPeople: [{ id: 10, workspace_id: 1, name: 'Rahul' }],
+    splitExpenses: [{ id: 5, workspace_id: 1, title: 'Dinner', total_paise: 80000 }],
+    khataEntries: [
+      { id: 100, workspace_id: 1, person_id: 10, direction: 'you_gave', amount_paise: 40000, split_expense_id: 5 },
+      { id: 101, workspace_id: 1, person_id: 10, direction: 'you_received', amount_paise: 5000 },
+    ],
+  };
+
+  assert.doesNotThrow(() =>
+    validateBackupSnapshot({
+      ...base,
+      repaymentAllocations: [{ id: 1, workspace_id: 1, repayment_id: 101, split_expense_id: 5, person_id: 10, allocated_amount_paise: 5000 }],
+    })
+  );
+  // Overallocated repayment (> ₹50)
+  assert.throws(() =>
+    validateBackupSnapshot({
+      ...base,
+      repaymentAllocations: [{ id: 1, workspace_id: 1, repayment_id: 101, split_expense_id: 5, person_id: 10, allocated_amount_paise: 20000 }],
+    })
+  );
+  // Wrong workspace
+  assert.throws(() =>
+    validateBackupSnapshot({
+      ...base,
+      repaymentAllocations: [{ id: 1, workspace_id: 999, repayment_id: 101, split_expense_id: 5, person_id: 10, allocated_amount_paise: 5000 }],
+    })
+  );
+  // Invalid source direction ('you_gave' used as repayment)
+  assert.throws(() =>
+    validateBackupSnapshot({
+      ...base,
+      repaymentAllocations: [{ id: 1, workspace_id: 1, repayment_id: 100, split_expense_id: 5, person_id: 10, allocated_amount_paise: 5000 }],
+    })
+  );
+  // Legacy backup without allocations flags historical reconciliation
+  assert.equal(validateBackupSnapshot({ ...base, version: 2, repaymentAllocations: [] }).needsHistoricalReconciliation, true);
 });

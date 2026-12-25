@@ -4,7 +4,8 @@ import { Category, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency } from '../utils/format';
-import { computeFinancialSummary } from '../domain/financialSummary';
+import { computeFinancialSummary, getSpendingContributionPaise } from '../domain/financialSummary';
+import { fromPaise } from '../domain/money';
 import { CategoryDonutChart, DonutSlice } from '../components/CategoryDonutChart';
 
 interface AnalyticsScreenProps {
@@ -23,27 +24,21 @@ export function AnalyticsScreen({
   onOpenNewCategory,
 }: AnalyticsScreenProps) {
   const { categoryStats, totalSpent, slices } = useMemo(() => {
-    const spentMap = new Map<number, number>();
+    const spentPaiseMap = new Map<number, number>();
     const countMap = new Map<number, number>();
-    let total = 0;
 
-    transactions
-      .filter((t) => t.type === 'expense')
-      .forEach((t) => {
-        total += t.amount;
-        spentMap.set(t.categoryId, (spentMap.get(t.categoryId) ?? 0) + t.amount);
+    transactions.forEach((t) => {
+      const contrib = getSpendingContributionPaise(t);
+      if (contrib === 0) return;
+      spentPaiseMap.set(t.categoryId, (spentPaiseMap.get(t.categoryId) ?? 0) + contrib);
+      if (contrib > 0) {
         countMap.set(t.categoryId, (countMap.get(t.categoryId) ?? 0) + 1);
-      });
-    transactions
-      .filter((t) => t.entryKind === 'refund')
-      .forEach((t) => {
-        total = Math.max(0, total - t.amount);
-        spentMap.set(t.categoryId, Math.max(0, (spentMap.get(t.categoryId) ?? 0) - t.amount));
-      });
+      }
+    });
 
     const stats = categories.map((c) => ({
       ...c,
-      spent: spentMap.get(c.id) ?? 0,
+      spent: Math.max(0, fromPaise(spentPaiseMap.get(c.id) ?? 0)),
       txns: countMap.get(c.id) ?? 0,
     }));
 

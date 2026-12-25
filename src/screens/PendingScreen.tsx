@@ -7,6 +7,8 @@ import { EntryKind } from '../domain/accounting';
 import { getAvailableKindsForDirection, PaymentDirection } from '../domain/classification';
 import { getRemainingRefundablePaise } from '../domain/financialSummary';
 import { fromPaise } from '../domain/money';
+import { formatPublicCode } from '../domain/identity';
+import type { OpenObligation } from '../db/database';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatTime } from '../utils/format';
@@ -23,6 +25,11 @@ interface PendingScreenProps {
   activeWorkspaceId?: number;
   pendingTransactions: PendingTransaction[];
   khataPeople?: KhataPerson[];
+  onLoadOpenObligations?: (
+    personId: number,
+    workspaceId: number,
+    asOfDate?: string
+  ) => Promise<OpenObligation[]>;
   onApprovePending: (
     pendingId: number,
     categoryId: number,
@@ -35,6 +42,7 @@ interface PendingScreenProps {
       toAccountId?: number | null;
       refundOfTransactionId?: number | null;
       personId?: number | null;
+      targetObligationId?: number | null;
       rememberRule?: boolean;
     }
   ) => Promise<void> | void;
@@ -54,6 +62,7 @@ export function PendingScreen({
   activeWorkspaceId = 1,
   pendingTransactions,
   khataPeople = [],
+  onLoadOpenObligations,
   onApprovePending,
   onDismissPending,
   onRestorePending,
@@ -64,6 +73,8 @@ export function PendingScreen({
   const [wsSelection, setWsSelection] = useState<Record<number, number>>({});
   const [selectedAccMap, setSelectedAccMap] = useState<Record<number, number | null>>({});
   const [personMap, setPersonMap] = useState<Record<number, number | null>>({});
+  const [obligationsMap, setObligationsMap] = useState<Record<number, OpenObligation[]>>({});
+  const [targetObMap, setTargetObMap] = useState<Record<number, number | null>>({});
   const [fromAccMap, setFromAccMap] = useState<Record<number, number | null>>({});
   const [toAccMap, setToAccMap] = useState<Record<number, number | null>>({});
   const [refundOriginMap, setRefundOriginMap] = useState<Record<number, number | null>>({});
@@ -158,16 +169,35 @@ export function PendingScreen({
               >
                 <View style={styles.topRow}>
                   <View style={{ flex: 1 }}>
-                    <Text
-                      style={[
-                        styles.amount,
-                        { color: p.direction === 'credit' ? theme.income : theme.expense },
-                      ]}
-                    >
-                      {p.direction === 'credit' ? '+' : ''}
-                      {formatCurrency(p.amount, currency)}
-                      {p.direction === 'credit' ? ' received' : ''}
-                    </Text>
+                    {(() => {
+                      const effectiveDir: PaymentDirection =
+                        directionMap[p.id] ?? p.direction ?? 'unknown';
+                      const sign =
+                        effectiveDir === 'credit'
+                          ? '+'
+                          : effectiveDir === 'debit'
+                          ? '-'
+                          : '';
+                      const suffix =
+                        effectiveDir === 'credit'
+                          ? ' received'
+                          : effectiveDir === 'debit'
+                          ? ' paid'
+                          : '';
+                      const amtColor =
+                        effectiveDir === 'credit'
+                          ? theme.income
+                          : effectiveDir === 'debit'
+                          ? theme.expense
+                          : theme.textPrimary;
+                      return (
+                        <Text style={[styles.amount, { color: amtColor }]}>
+                          {sign}
+                          {formatCurrency(p.amount, currency)}
+                          {suffix}
+                        </Text>
+                      );
+                    })()}
                     <Text
                       style={[styles.meta, { color: theme.textSecondary }]}
                       numberOfLines={1}
@@ -265,37 +295,64 @@ export function PendingScreen({
                     effectiveDir === 'credit' ? 'income' : 'expense';
                   const selectedKind = kinds[p.id] ?? defaultKind;
                   return (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.optionRow}
-                    >
-                      {availableKinds.map((k) => {
-                        const active = selectedKind === k.id;
-                        return (
+                    <View style={{ gap: 8 }}>
+                      {(p.direction ?? 'unknown') === 'unknown' && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                            Direction: {effectiveDir === 'credit' ? 'Money received' : 'Money paid'}
+                          </Text>
                           <Pressable
-                            key={k.id}
-                            onPress={() => setKinds((prev) => ({ ...prev, [p.id]: k.id }))}
-                            style={[
-                              styles.miniChip,
-                              {
-                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                                borderColor: active ? theme.mainComp : theme.border,
-                              },
-                            ]}
+                            onPress={() => {
+                              setDirectionMap((prev) => {
+                                const next = { ...prev };
+                                delete next[p.id];
+                                return next;
+                              });
+                              setKinds((prev) => {
+                                const next = { ...prev };
+                                delete next[p.id];
+                                return next;
+                              });
+                            }}
                           >
-                            <Text
-                              style={[
-                                styles.miniChipText,
-                                { color: active ? theme.mainCompText : theme.textSecondary },
-                              ]}
-                            >
-                              {k.label}
+                            <Text style={[styles.rememberText, { color: theme.mainComp, fontFamily: FONTS.bold }]}>
+                              Change
                             </Text>
                           </Pressable>
-                        );
-                      })}
-                    </ScrollView>
+                        </View>
+                      )}
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.optionRow}
+                      >
+                        {availableKinds.map((k) => {
+                          const active = selectedKind === k.id;
+                          return (
+                            <Pressable
+                              key={k.id}
+                              onPress={() => setKinds((prev) => ({ ...prev, [p.id]: k.id }))}
+                              style={[
+                                styles.miniChip,
+                                {
+                                  backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                  borderColor: active ? theme.mainComp : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.miniChipText,
+                                  { color: active ? theme.mainCompText : theme.textSecondary },
+                                ]}
+                              >
+                                {k.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
                   );
                 })()}
 
@@ -568,20 +625,36 @@ export function PendingScreen({
                       </View>
                     );
                   }
-                  if (selectedKind === 'loan_repayment_received') {
-                    const receivableFriends = khataPeople.filter((kp) => kp.netBalancePaise > 0);
-                    return (
+                  const isAccCompatible = (a: Account) =>
+                    p.paymentMode === 'Cash'
+                      ? a.kind === 'cash'
+                      : p.paymentMode === 'Card'
+                      ? a.kind === 'credit_card'
+                      : a.kind === 'bank' || a.kind === 'savings' || a.kind === 'current' || a.kind === 'wallet';
+                  const compatibleAccounts = wsAccounts.filter(
+                    (a) => !a.isArchived && isAccCompatible(a)
+                  );
+                  const resolvedAccount =
+                    selectedAccMap[p.id] !== undefined
+                      ? selectedAccMap[p.id]
+                      : p.accountId ?? (compatibleAccounts.length === 1 ? compatibleAccounts[0].id : null);
+
+                  const sharedAccountSection =
+                    selectedKind !== 'self_transfer' && compatibleAccounts.length > 0 ? (
                       <View style={{ gap: 6 }}>
                         <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
-                          Friend who repaid you
+                          {(directionMap[p.id] ?? p.direction ?? 'unknown') === 'credit'
+                            ? 'Receiving account'
+                            : 'Payment account'}
+                          {compatibleAccounts.length > 1 && resolvedAccount == null ? ' (Required)' : ''}
                         </Text>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
-                          {receivableFriends.map((kp) => {
-                            const active = personMap[p.id] === kp.id;
+                          {compatibleAccounts.map((a) => {
+                            const active = resolvedAccount === a.id;
                             return (
                               <Pressable
-                                key={`rep-kp-${p.id}-${kp.id}`}
-                                onPress={() => setPersonMap((prev) => ({ ...prev, [p.id]: kp.id }))}
+                                key={`p-acc-${p.id}-${a.id}`}
+                                onPress={() => setSelectedAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
                                 style={[
                                   styles.miniChip,
                                   {
@@ -591,44 +664,131 @@ export function PendingScreen({
                                 ]}
                               >
                                 <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
-                                  {kp.name} ({formatCurrency(fromPaise(kp.netBalancePaise), currency)})
+                                  {a.name}{a.maskedId ? ` •••• ${a.maskedId}` : ''}
                                 </Text>
                               </Pressable>
                             );
                           })}
                         </ScrollView>
                       </View>
+                    ) : null;
+
+                  if (selectedKind === 'loan_repayment_received') {
+                    const receivableFriends = khataPeople.filter((kp) => kp.netBalancePaise > 0);
+                    const selectedPersonObs = obligationsMap[p.id] ?? [];
+                    return (
+                      <View style={{ gap: 8 }}>
+                        {sharedAccountSection}
+                        {receivableFriends.length === 0 ? (
+                          <View style={[styles.brokerHintBox, { backgroundColor: theme.bgSubtle, borderColor: theme.border, flexDirection: 'column', alignItems: 'flex-start' }]}>
+                            <Text style={[styles.rememberText, { color: theme.textPrimary, fontFamily: FONTS.bold }]}>
+                              No outstanding repayments
+                            </Text>
+                            <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                              You currently have no friends with an eligible outstanding balance.
+                            </Text>
+                            <View style={styles.optionRow}>
+                              <Pressable
+                                onPress={() => setKinds((prev) => ({ ...prev, [p.id]: 'income' }))}
+                                style={[styles.miniChip, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+                              >
+                                <Text style={[styles.miniChipText, { color: theme.mainComp }]}>
+                                  Choose another type
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() => {
+                                  setLastDismissed(p);
+                                  onDismissPending(p.id);
+                                }}
+                                style={[styles.miniChip, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+                              >
+                                <Text style={[styles.miniChipText, { color: theme.textSecondary }]}>
+                                  Review later
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        ) : (
+                          <>
+                            <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                              Friend who repaid you
+                            </Text>
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                              {receivableFriends.map((kp) => {
+                                const active = personMap[p.id] === kp.id;
+                                const idTag = kp.handle
+                                  ? `@${kp.handle}`
+                                  : kp.publicCode
+                                  ? formatPublicCode(kp.publicCode)
+                                  : 'Guest';
+                                return (
+                                  <Pressable
+                                    key={`rep-kp-${p.id}-${kp.id}`}
+                                    onPress={async () => {
+                                      setPersonMap((prev) => ({ ...prev, [p.id]: kp.id }));
+                                      setTargetObMap((prev) => ({ ...prev, [p.id]: null }));
+                                      if (onLoadOpenObligations) {
+                                        const obs = await onLoadOpenObligations(kp.id, selWs, p.date);
+                                        setObligationsMap((prev) => ({ ...prev, [p.id]: obs }));
+                                        if (obs.length === 1) {
+                                          setTargetObMap((prev) => ({ ...prev, [p.id]: obs[0].khataEntryId }));
+                                        }
+                                      }
+                                    }}
+                                    style={[
+                                      styles.miniChip,
+                                      {
+                                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                        borderColor: active ? theme.mainComp : theme.border,
+                                      },
+                                    ]}
+                                  >
+                                    <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
+                                      {kp.name} ({idTag}) • {formatCurrency(fromPaise(kp.netBalancePaise), currency)}
+                                    </Text>
+                                  </Pressable>
+                                );
+                              })}
+                            </ScrollView>
+                            {selectedPersonObs.length > 1 && (
+                              <View style={{ gap: 6 }}>
+                                <Text style={[styles.rememberText, { color: theme.textSecondary }]}>
+                                  Apply payment towards
+                                </Text>
+                                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
+                                  {selectedPersonObs.map((ob) => {
+                                    const active = targetObMap[p.id] === ob.khataEntryId;
+                                    return (
+                                      <Pressable
+                                        key={`ob-${p.id}-${ob.khataEntryId}`}
+                                        onPress={() => setTargetObMap((prev) => ({ ...prev, [p.id]: ob.khataEntryId }))}
+                                        style={[
+                                          styles.miniChip,
+                                          {
+                                            backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                            borderColor: active ? theme.mainComp : theme.border,
+                                          },
+                                        ]}
+                                      >
+                                        <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
+                                          {ob.note || (ob.type === 'split' ? 'Split' : 'Loan')} • {ob.date} • {formatCurrency(fromPaise(ob.outstandingAmountPaise), currency)}
+                                        </Text>
+                                      </Pressable>
+                                    );
+                                  })}
+                                </ScrollView>
+                              </View>
+                            )}
+                          </>
+                        )}
+                      </View>
                     );
                   }
                   if (selectedKind !== 'self_transfer') {
-                    const activeWsAccounts = wsAccounts.filter((a) => !a.isArchived);
                     return (
                       <View style={{ gap: 6 }}>
-                        {activeWsAccounts.length > 0 && (
-                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.optionRow}>
-                            {activeWsAccounts.map((a) => {
-                              const currentAcc = selectedAccMap[p.id] ?? p.accountId ?? null;
-                              const active = currentAcc === a.id;
-                              return (
-                                <Pressable
-                                  key={`p-acc-${p.id}-${a.id}`}
-                                  onPress={() => setSelectedAccMap((prev) => ({ ...prev, [p.id]: a.id }))}
-                                  style={[
-                                    styles.miniChip,
-                                    {
-                                      backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                                      borderColor: active ? theme.mainComp : theme.border,
-                                    },
-                                  ]}
-                                >
-                                  <Text style={[styles.miniChipText, { color: active ? theme.mainCompText : theme.textSecondary }]}>
-                                    {a.name}
-                                  </Text>
-                                </Pressable>
-                              );
-                            })}
-                          </ScrollView>
-                        )}
+                        {sharedAccountSection}
                         <Pressable
                           onPress={() =>
                             setRememberMap((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
@@ -717,50 +877,53 @@ export function PendingScreen({
                 ) : null}
 
                 {(directionMap[p.id] ?? p.direction ?? 'unknown') === 'unknown' ? null : (kinds[p.id] ?? ((directionMap[p.id] ?? p.direction) === 'credit' ? 'income' : 'expense')) === 'loan_repayment_received' ? (
-                  <Pressable
-                    onPress={async () => {
-                      const selWs = wsSelection[p.id] ?? activeWorkspaceId;
-                      const pid = personMap[p.id] ?? null;
-                      if (!pid) {
-                        setErrorMap((prev) => ({ ...prev, [p.id]: 'Select which friend repaid you.' }));
-                        return;
-                      }
-                      setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
-                      try {
-                        await onApprovePending(
-                          p.id,
-                          categories[0]?.id ?? 1,
-                          currentRemark.trim() || p.note || 'Friend repayment',
-                          {
-                            workspaceId: selWs,
-                            direction: 'credit',
-                            entryKind: 'loan_repayment_received',
-                            accountId: selectedAccMap[p.id] ?? p.accountId ?? null,
-                            personId: pid,
-                            rememberRule: false,
-                          }
-                        );
-                      } catch (err: any) {
-                        setErrorMap((prev) => ({
-                          ...prev,
-                          [p.id]: err?.message || 'Could not record repayment.',
-                        }));
-                      }
-                    }}
-                    style={[
-                      styles.catChip,
-                      {
-                        backgroundColor: theme.mainComp,
-                        borderColor: theme.mainComp,
-                        justifyContent: 'center',
-                      },
-                    ]}
-                  >
-                    <Ionicons name="checkmark-circle-outline" size={16} color={theme.mainCompText} />
-                    <Text style={[styles.catChipText, { color: theme.mainCompText }]}>
-                      Confirm Repayment
-                    </Text>
-                  </Pressable>
+                  khataPeople.some((kp) => kp.netBalancePaise > 0) ? (
+                    <Pressable
+                      onPress={async () => {
+                        const selWs = wsSelection[p.id] ?? activeWorkspaceId;
+                        const pid = personMap[p.id] ?? null;
+                        if (!pid) {
+                          setErrorMap((prev) => ({ ...prev, [p.id]: 'Select which friend repaid you.' }));
+                          return;
+                        }
+                        setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
+                        try {
+                          await onApprovePending(
+                            p.id,
+                            categories[0]?.id ?? 1,
+                            currentRemark.trim() || p.note || 'Friend repayment',
+                            {
+                              workspaceId: selWs,
+                              direction: 'credit',
+                              entryKind: 'loan_repayment_received',
+                              accountId: selectedAccMap[p.id] ?? p.accountId ?? null,
+                              personId: pid,
+                              targetObligationId: targetObMap[p.id] ?? null,
+                              rememberRule: false,
+                            }
+                          );
+                        } catch (err: any) {
+                          setErrorMap((prev) => ({
+                            ...prev,
+                            [p.id]: err?.message || 'Could not record repayment.',
+                          }));
+                        }
+                      }}
+                      style={[
+                        styles.catChip,
+                        {
+                          backgroundColor: theme.mainComp,
+                          borderColor: theme.mainComp,
+                          justifyContent: 'center',
+                        },
+                      ]}
+                    >
+                      <Ionicons name="checkmark-circle-outline" size={16} color={theme.mainCompText} />
+                      <Text style={[styles.catChipText, { color: theme.mainCompText }]}>
+                        Confirm Repayment
+                      </Text>
+                    </Pressable>
+                  ) : null
                 ) : (kinds[p.id] ?? ((directionMap[p.id] ?? p.direction) === 'credit' ? 'income' : 'expense')) === 'self_transfer' ? (
                   <Pressable
                     disabled={

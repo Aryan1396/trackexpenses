@@ -5,8 +5,8 @@ import { Account, Category, PeriodType, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatCurrency, formatTime, getGreeting, toDateKey } from '../utils/format';
-import { formatPaise } from '../domain/money';
-import { computeFinancialSummary } from '../domain/financialSummary';
+import { formatPaise, fromPaise } from '../domain/money';
+import { computeFinancialSummary, getSpendingContributionPaise } from '../domain/financialSummary';
 import { BarDatum, TrendBarChart } from '../components/TrendBarChart';
 import { HeroCircleBackdrop } from '../components/HeroCircleBackdrop';
 
@@ -118,21 +118,22 @@ export function HomeScreen({
 
     if (period === 'daily') {
       const dayTxns = transactions.filter((t) => t.date === todayStr);
+      const barPaise = [0, 0, 0, 0];
+      dayTxns.forEach((t) => {
+        const contrib = getSpendingContributionPaise(t);
+        if (contrib === 0) return;
+        const hr = new Date(t.createdAt).getHours();
+        if (Number.isNaN(hr) || hr < 12) barPaise[0] += contrib;
+        else if (hr < 17) barPaise[1] += contrib;
+        else if (hr < 21) barPaise[2] += contrib;
+        else barPaise[3] += contrib;
+      });
       const bars: BarDatum[] = [
-        { label: 'Morn', value: 0 },
-        { label: 'Noon', value: 0 },
-        { label: 'Eve', value: 0 },
-        { label: 'Night', value: 0 },
+        { label: 'Morn', value: Math.max(0, fromPaise(barPaise[0])) },
+        { label: 'Noon', value: Math.max(0, fromPaise(barPaise[1])) },
+        { label: 'Eve', value: Math.max(0, fromPaise(barPaise[2])) },
+        { label: 'Night', value: Math.max(0, fromPaise(barPaise[3])) },
       ];
-      dayTxns
-        .filter((t) => t.type === 'expense')
-        .forEach((t) => {
-          const hr = new Date(t.createdAt).getHours();
-          if (Number.isNaN(hr) || hr < 12) bars[0].value += t.amount;
-          else if (hr < 17) bars[1].value += t.amount;
-          else if (hr < 21) bars[2].value += t.amount;
-          else bars[3].value += t.amount;
-        });
       return {
         filteredTxns: dayTxns,
         periodLabel: "Today's Spending",
@@ -173,16 +174,16 @@ export function HomeScreen({
         (t) => t.date >= rangeStart && t.date <= rangeEnd
       );
       const grouped = new Map<string, number>();
-      customTxns
-        .filter((t) => t.type === 'expense')
-        .forEach((t) => {
-          const short = t.date.slice(5);
-          grouped.set(short, (grouped.get(short) ?? 0) + t.amount);
-        });
+      customTxns.forEach((t) => {
+        const contrib = getSpendingContributionPaise(t);
+        if (contrib === 0) return;
+        const short = t.date.slice(5);
+        grouped.set(short, (grouped.get(short) ?? 0) + contrib);
+      });
       const bars: BarDatum[] = Array.from(grouped.entries())
         .slice(0, 6)
         .reverse()
-        .map(([label, value]) => ({ label, value }));
+        .map(([label, paise]) => ({ label, value: Math.max(0, fromPaise(paise)) }));
       if (bars.length === 0) {
         bars.push({ label: 'Range', value: 0 });
       }
@@ -196,25 +197,23 @@ export function HomeScreen({
 
     const monthPrefix = todayStr.slice(0, 7);
     const monthTxns = transactions.filter((t) => t.date.startsWith(monthPrefix));
-    const weekSums = [0, 0, 0, 0];
+    const weekSumsPaise = [0, 0, 0, 0];
     monthTxns.forEach((t) => {
+      const contrib = getSpendingContributionPaise(t);
+      if (contrib === 0) return;
       const dayNum = parseInt(t.date.slice(8, 10), 10) || 1;
       const wIdx = Math.min(3, Math.floor((dayNum - 1) / 7));
-      if (t.entryKind === 'refund') {
-        weekSums[wIdx] = Math.max(0, weekSums[wIdx] - t.amount);
-      } else if (t.type === 'expense') {
-        weekSums[wIdx] += t.amount;
-      }
+      weekSumsPaise[wIdx] += contrib;
     });
     return {
       filteredTxns: monthTxns,
       periodLabel: now.toLocaleString('en-US', { month: 'long' }) + ' Spent',
       periodBudget: monthlyBudget,
       barData: [
-        { label: 'W1', value: weekSums[0] },
-        { label: 'W2', value: weekSums[1] },
-        { label: 'W3', value: weekSums[2] },
-        { label: 'W4', value: weekSums[3] },
+        { label: 'W1', value: Math.max(0, fromPaise(weekSumsPaise[0])) },
+        { label: 'W2', value: Math.max(0, fromPaise(weekSumsPaise[1])) },
+        { label: 'W3', value: Math.max(0, fromPaise(weekSumsPaise[2])) },
+        { label: 'W4', value: Math.max(0, fromPaise(weekSumsPaise[3])) },
       ],
     };
   }, [period, transactions, monthlyBudget, customStart, customEnd]);
@@ -235,19 +234,14 @@ export function HomeScreen({
       : Math.max(0, periodBudget - totalExpense);
 
   const topCategories = useMemo(() => {
-    const totals = new Map<number, number>();
-    filteredTxns
-      .filter((t) => t.type === 'expense')
-      .forEach((t) => {
-        totals.set(t.categoryId, (totals.get(t.categoryId) ?? 0) + t.amount);
-      });
-    filteredTxns
-      .filter((t) => t.entryKind === 'refund')
-      .forEach((t) => {
-        totals.set(t.categoryId, Math.max(0, (totals.get(t.categoryId) ?? 0) - t.amount));
-      });
+    const totalsPaise = new Map<number, number>();
+    filteredTxns.forEach((t) => {
+      const contrib = getSpendingContributionPaise(t);
+      if (contrib === 0) return;
+      totalsPaise.set(t.categoryId, (totalsPaise.get(t.categoryId) ?? 0) + contrib);
+    });
     return categories
-      .map((c) => ({ ...c, spent: totals.get(c.id) ?? 0 }))
+      .map((c) => ({ ...c, spent: Math.max(0, fromPaise(totalsPaise.get(c.id) ?? 0)) }))
       .sort((a, b) => b.spent - a.spent)
       .slice(0, 3);
   }, [categories, filteredTxns]);

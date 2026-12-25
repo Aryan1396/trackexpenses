@@ -40,6 +40,17 @@ const NON_REPORT_KINDS = new Set([
   'reversal',
 ]);
 
+export function getSpendingContributionPaise(t: Transaction): number {
+  const amount = txnPaise(t);
+  if (t.entryKind === 'refund') {
+    return -amount;
+  }
+  if (t.entryKind && NON_REPORT_KINDS.has(t.entryKind)) {
+    return 0;
+  }
+  return t.type === 'expense' ? amount : 0;
+}
+
 /**
  * Centralised financial summary in integer paise.
  * Refunds reduce expenditure rather than inflating income.
