@@ -23,9 +23,28 @@ function txnPaise(t: Transaction): number {
   return typeof t.amountPaise === 'number' ? t.amountPaise : toPaise(t.amount);
 }
 
+const NON_REPORT_KINDS = new Set([
+  'loan_given',
+  'loan_borrowed',
+  'loan_repayment_received',
+  'loan_repayment_paid',
+  'self_transfer',
+  'atm_withdrawal',
+  'wallet_topup',
+  'credit_card_payment',
+  'opening_balance',
+  'owner_contribution',
+  'owner_drawing',
+  'investment_purchase',
+  'investment_withdrawal',
+  'reversal',
+]);
+
 /**
  * Centralised financial summary in integer paise.
  * Refunds reduce expenditure rather than inflating income.
+ * Transfers, loans, repayments, card bill payments, and investments are excluded
+ * from income and expense totals regardless of generic type labels.
  */
 export function computeFinancialSummary(transactions: Transaction[]): FinancialSummary {
   let grossExpensePaise = 0;
@@ -36,6 +55,8 @@ export function computeFinancialSummary(transactions: Transaction[]): FinancialS
     const p = txnPaise(t);
     if (t.entryKind === 'refund') {
       refundPaise += p;
+    } else if (t.entryKind && NON_REPORT_KINDS.has(t.entryKind)) {
+      continue;
     } else if (t.type === 'expense') {
       grossExpensePaise += p;
     } else if (t.type === 'income') {

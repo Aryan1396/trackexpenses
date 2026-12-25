@@ -87,8 +87,36 @@ export function parseTrackerQrOrLink(raw: string): ParsedIdentityScan {
   }
 
   // Match https://tracker.app/u/@handle or tracker://u/58261409
-  const urlMatch = text.match(/^(?:https?:\/\/[^/]+|tracker:\/)\/u\/([^/?#]+)/i);
-  const token = urlMatch ? decodeURIComponent(urlMatch[1]) : text;
+  if (/^https?:\/\//i.test(text) || /^tracker:\/\//i.test(text)) {
+    const urlMatch = text.match(/^(https?:\/\/([^/]+)|tracker:\/\/u)\/([^/?#]+)/i);
+    if (!urlMatch) {
+      return { kind: 'invalid', message: 'Invalid Tracker profile link.' };
+    }
+    if (/^https?:\/\//i.test(text)) {
+      const host = (urlMatch[2] || '').toLowerCase();
+      if (host !== 'tracker.app' && host !== 'www.tracker.app') {
+        return { kind: 'invalid', message: 'Unsupported profile link domain.' };
+      }
+      if (!/\/u\/[^/?#]+/i.test(text)) {
+        return { kind: 'invalid', message: 'Invalid Tracker profile path.' };
+      }
+    }
+    let decoded = '';
+    try {
+      const rawSeg = /^tracker:\/\//i.test(text)
+        ? urlMatch[3]
+        : text.replace(/^https?:\/\/[^/]+\/u\//i, '').split(/[?#]/)[0];
+      decoded = decodeURIComponent(rawSeg);
+    } catch {
+      return { kind: 'invalid', message: 'Malformed encoding in Tracker profile link.' };
+    }
+    if (!decoded) {
+      return { kind: 'invalid', message: 'Missing handle or code in Tracker profile link.' };
+    }
+    return parseTrackerQrOrLink(decoded);
+  }
+
+  const token = text;
 
   const digitsOnly = token.replace(/\s+/g, '');
   if (/^\d{8}$/.test(digitsOnly)) {

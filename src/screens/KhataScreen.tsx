@@ -22,6 +22,7 @@ import {
   normalizeHandle,
   parseTrackerQrOrLink,
 } from '../domain/identity';
+import { QrMatrixSvg } from '../components/QrMatrixSvg';
 import { formatTime, sanitizeAmountInput } from '../utils/format';
 
 interface KhataScreenProps {
@@ -124,7 +125,8 @@ export function KhataScreen({
   const [sharePreviewOpen, setSharePreviewOpen] = useState(false);
   const [lendBorrowModal, setLendBorrowModal] = useState(false);
 
-  const effectivePublicCode = publicCode || generatePublicCode();
+  const [fallbackCode] = useState(() => generatePublicCode());
+  const effectivePublicCode = publicCode || fallbackCode;
 
   const [entryModal, setEntryModal] = useState<KhataDirection | null>(null);
   const [entryAmt, setEntryAmt] = useState('');
@@ -133,6 +135,7 @@ export function KhataScreen({
     (accounts.find((a) => a.kind === 'bank') ?? accounts[0])?.id ?? null
   );
   const [entryNote, setEntryNote] = useState('');
+  const [entryError, setEntryError] = useState('');
 
   const selectedPerson = useMemo(
     () => people.find((p) => p.id === selectedPersonId) ?? null,
@@ -168,21 +171,30 @@ export function KhataScreen({
   const handleSaveEntry = async () => {
     if (!selectedPerson || !entryModal) return;
     const amt = parseFloat(entryAmt) || 0;
-    if (amt <= 0) return;
-    await onAddEntry({
-      workspaceId,
-      personId: selectedPerson.id,
-      direction: entryModal,
-      amountRupees: amt,
-      paymentMode: entryMode,
-      accountId: entryAccountId,
-      note: entryNote.trim(),
-    });
-    const list = await onLoadEntries(selectedPerson.id);
-    setEntries(list);
-    setEntryAmt('');
-    setEntryNote('');
-    setEntryModal(null);
+    if (amt <= 0) {
+      setEntryError('Enter an amount greater than 0.');
+      return;
+    }
+    try {
+      setEntryError('');
+      await onAddEntry({
+        workspaceId,
+        personId: selectedPerson.id,
+        direction: entryModal,
+        amountRupees: amt,
+        paymentMode: entryMode,
+        accountId: entryAccountId,
+        note: entryNote.trim(),
+      });
+      const list = await onLoadEntries(selectedPerson.id);
+      setEntries(list);
+      setEntryAmt('');
+      setEntryNote('');
+      setEntryError('');
+      setEntryModal(null);
+    } catch (e: any) {
+      setEntryError(e?.message || 'Could not save entry.');
+    }
   };
 
   const shareStatement = async () => {
@@ -436,6 +448,11 @@ export function KhataScreen({
                   { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
                 ]}
               />
+              {entryError ? (
+                <Text style={[styles.errorText, { color: theme.expense }]}>
+                  {entryError}
+                </Text>
+              ) : null}
               <View style={styles.modalActions}>
                 <Pressable
                   onPress={() => setEntryModal(null)}
@@ -868,7 +885,16 @@ export function KhataScreen({
               ]}
             >
               <View style={[styles.qrIconBox, { backgroundColor: '#FFFFFF', borderColor: theme.border }]}>
-                <Ionicons name="qr-code" size={76} color="#181411" />
+                <QrMatrixSvg
+                  value={
+                    userHandle
+                      ? `https://tracker.app/u/@${userHandle}`
+                      : `tracker://u/${effectivePublicCode}`
+                  }
+                  size={124}
+                  fgColor="#181411"
+                  bgColor="#FFFFFF"
+                />
               </View>
               <Text style={[styles.itemTitle, { color: theme.textPrimary, fontSize: 16 }]}>
                 {userName}

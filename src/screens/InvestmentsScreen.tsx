@@ -30,6 +30,7 @@ interface InvestmentsScreenProps {
   lots: InvestmentLot[];
   disposals: InvestmentDisposal[];
   brokerCashPaise: number;
+  brokerCashByBroker?: Record<string, number>;
   onApplyIpo: (input: {
     workspaceId: number;
     symbol: string;
@@ -39,6 +40,7 @@ interface InvestmentsScreenProps {
   }) => Promise<void>;
   onUpdateAllotment: (input: {
     mandateId: number;
+    action?: 'allot' | 'no_allotment';
     allottedRupees: number;
     unitsAllotted: number;
   }) => Promise<void>;
@@ -55,6 +57,7 @@ interface InvestmentsScreenProps {
   onSellUnits: (input: {
     workspaceId: number;
     symbol: string;
+    broker?: string;
     unitsToSell: number;
     grossProceedsRupees: number;
     sellFeesRupees?: number;
@@ -69,6 +72,8 @@ interface InvestmentsScreenProps {
   onBack: () => void;
 }
 
+const BROKERS = ['Groww', 'Zerodha', 'Upstox', 'Angel One'];
+
 export function InvestmentsScreen({
   theme,
   currency,
@@ -78,6 +83,7 @@ export function InvestmentsScreen({
   lots,
   disposals,
   brokerCashPaise,
+  brokerCashByBroker = {},
   onApplyIpo,
   onUpdateAllotment,
   onBuyLot,
@@ -86,7 +92,10 @@ export function InvestmentsScreen({
   onBack,
 }: InvestmentsScreenProps) {
   const bankAccounts = useMemo(
-    () => accounts.filter((a) => !a.isArchived && a.kind !== 'credit_card'),
+    () =>
+      accounts.filter(
+        (a) => !a.isArchived && a.kind !== 'credit_card' && a.kind !== 'cash'
+      ),
     [accounts]
   );
   const defaultAccountId = bankAccounts[0]?.id ?? null;
@@ -104,10 +113,16 @@ export function InvestmentsScreen({
     () => lots.filter((l) => l.remainingUnits > 0),
     [lots]
   );
-  const activeSymbols = useMemo(
-    () => Array.from(new Set(activeLots.map((l) => l.symbol))),
-    [activeLots]
-  );
+  const activeHoldingsKeys = useMemo(() => {
+    const map = new Map<string, { symbol: string; broker: string; units: number }>();
+    for (const l of activeLots) {
+      const key = `${l.symbol}::${l.broker}`;
+      const cur = map.get(key) ?? { symbol: l.symbol, broker: l.broker, units: 0 };
+      cur.units += l.remainingUnits;
+      map.set(key, cur);
+    }
+    return Array.from(map.values());
+  }, [activeLots]);
 
   const [ipoModal, setIpoModal] = useState(false);
   const [ipoSymbol, setIpoSymbol] = useState('');
@@ -130,12 +145,14 @@ export function InvestmentsScreen({
 
   const [sellModal, setSellModal] = useState(false);
   const [sellSymbol, setSellSymbol] = useState('');
+  const [sellBroker, setSellBroker] = useState('Groww');
   const [sellUnits, setSellUnits] = useState('');
   const [sellProceeds, setSellProceeds] = useState('');
   const [sellFees, setSellFees] = useState('');
 
   const [cashModal, setCashModal] = useState(false);
   const [cashDir, setCashDir] = useState<'deposit' | 'withdraw'>('deposit');
+  const [cashBroker, setCashBroker] = useState('Groww');
   const [cashAmt, setCashAmt] = useState('');
   const [cashAccountId, setCashAccountId] = useState<number | null>(defaultAccountId);
 
@@ -238,7 +255,9 @@ export function InvestmentsScreen({
         <Pressable
           onPress={() => {
             setErrorMsg('');
-            setSellSymbol(activeSymbols[0] ?? '');
+            const first = activeHoldingsKeys[0];
+            setSellSymbol(first?.symbol ?? '');
+            setSellBroker(first?.broker ?? 'Groww');
             setSellUnits('');
             setSellProceeds('');
             setSellFees('');
@@ -460,7 +479,7 @@ export function InvestmentsScreen({
               Update Allotment • {allotMandate?.symbol}
             </Text>
             <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-              Enter 0 amount & units to release full mandate without allotment.
+              Enter allotted amount and units, or choose No Allotment to release blocked funds.
             </Text>
             <TextInput
               value={allotAmount}
@@ -472,8 +491,8 @@ export function InvestmentsScreen({
             />
             <TextInput
               value={allotUnits}
-              onChangeText={(t) => setAllotUnits(t.replace(/\D/g, ''))}
-              keyboardType="numeric"
+              onChangeText={(t) => setAllotUnits(sanitizeAmountInput(t))}
+              keyboardType="decimal-pad"
               placeholder="Allotted units (e.g. 38)"
               placeholderTextColor={theme.textSecondary}
               style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
@@ -489,8 +508,28 @@ export function InvestmentsScreen({
                   try {
                     await onUpdateAllotment({
                       mandateId: allotMandate.id,
+                      action: 'no_allotment',
+                      allottedRupees: 0,
+                      unitsAllotted: 0,
+                    });
+                    setAllotMandate(null);
+                  } catch (e: any) {
+                    setErrorMsg(e?.message || 'Failed to release mandate.');
+                  }
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.expense }]}>No Allotment</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  if (!allotMandate) return;
+                  try {
+                    await onUpdateAllotment({
+                      mandateId: allotMandate.id,
+                      action: 'allot',
                       allottedRupees: parseFloat(allotAmount) || 0,
-                      unitsAllotted: parseInt(allotUnits, 10) || 0,
+                      unitsAllotted: parseFloat(allotUnits) || 0,
                     });
                     setAllotMandate(null);
                   } catch (e: any) {
@@ -532,6 +571,28 @@ export function InvestmentsScreen({
                 </Pressable>
               ))}
             </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {BROKERS.map((b) => (
+                <Pressable
+                  key={`buy-br-${b}`}
+                  onPress={() => setBuyBroker(b)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: buyBroker === b ? theme.mainComp : theme.bgSubtle,
+                      borderColor: buyBroker === b ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: buyBroker === b ? theme.mainCompText : theme.textPrimary }}>
+                    {b}
+                    {buySource === 'broker_cash' && brokerCashByBroker[b] !== undefined
+                      ? ` (${formatPaise(brokerCashByBroker[b], currency)})`
+                      : ''}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
             <TextInput
               value={buySymbol}
               onChangeText={setBuySymbol}
@@ -543,8 +604,8 @@ export function InvestmentsScreen({
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TextInput
                 value={buyUnits}
-                onChangeText={(t) => setBuyUnits(t.replace(/\D/g, ''))}
-                keyboardType="numeric"
+                onChangeText={(t) => setBuyUnits(sanitizeAmountInput(t))}
+                keyboardType="decimal-pad"
                 placeholder="Units"
                 placeholderTextColor={theme.textSecondary}
                 style={[styles.input, { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
@@ -599,7 +660,7 @@ export function InvestmentsScreen({
                       workspaceId,
                       symbol: buySymbol,
                       broker: buyBroker,
-                      units: parseInt(buyUnits, 10) || 0,
+                      units: parseFloat(buyUnits) || 0,
                       totalCostRupees: parseFloat(buyCost) || 0,
                       feesRupees: parseFloat(buyFees) || 0,
                       fundingSource: buySource,
@@ -624,31 +685,37 @@ export function InvestmentsScreen({
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
             <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Sell Holding (FIFO)</Text>
-            {activeSymbols.length > 0 && (
+            {activeHoldingsKeys.length > 0 && (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                {activeSymbols.map((sym) => (
-                  <Pressable
-                    key={`sym-${sym}`}
-                    onPress={() => setSellSymbol(sym)}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: sellSymbol === sym ? theme.mainComp : theme.bgSubtle,
-                        borderColor: sellSymbol === sym ? theme.mainComp : theme.border,
-                      },
-                    ]}
-                  >
-                    <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: sellSymbol === sym ? theme.mainCompText : theme.textPrimary }}>
-                      {sym}
-                    </Text>
-                  </Pressable>
-                ))}
+                {activeHoldingsKeys.map((h) => {
+                  const active = sellSymbol === h.symbol && sellBroker === h.broker;
+                  return (
+                    <Pressable
+                      key={`sym-${h.symbol}-${h.broker}`}
+                      onPress={() => {
+                        setSellSymbol(h.symbol);
+                        setSellBroker(h.broker);
+                      }}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: active ? theme.mainCompText : theme.textPrimary }}>
+                        {h.symbol} • {h.broker} ({h.units})
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </ScrollView>
             )}
             <TextInput
               value={sellUnits}
-              onChangeText={(t) => setSellUnits(t.replace(/\D/g, ''))}
-              keyboardType="numeric"
+              onChangeText={(t) => setSellUnits(sanitizeAmountInput(t))}
+              keyboardType="decimal-pad"
               placeholder="Units to sell"
               placeholderTextColor={theme.textSecondary}
               style={[styles.input, { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary }]}
@@ -680,7 +747,8 @@ export function InvestmentsScreen({
                     await onSellUnits({
                       workspaceId,
                       symbol: sellSymbol,
-                      unitsToSell: parseInt(sellUnits, 10) || 0,
+                      broker: sellBroker,
+                      unitsToSell: parseFloat(sellUnits) || 0,
                       grossProceedsRupees: parseFloat(sellProceeds) || 0,
                       sellFeesRupees: parseFloat(sellFees) || 0,
                     });
@@ -724,6 +792,25 @@ export function InvestmentsScreen({
                 </Pressable>
               ))}
             </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {BROKERS.map((b) => (
+                <Pressable
+                  key={`cash-br-${b}`}
+                  onPress={() => setCashBroker(b)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: cashBroker === b ? theme.mainComp : theme.bgSubtle,
+                      borderColor: cashBroker === b ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: cashBroker === b ? theme.mainCompText : theme.textPrimary }}>
+                    {b} ({formatPaise(brokerCashByBroker[b] ?? 0, currency)})
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
             <TextInput
               value={cashAmt}
               onChangeText={(t) => setCashAmt(sanitizeAmountInput(t))}
@@ -770,6 +857,7 @@ export function InvestmentsScreen({
                       direction: cashDir,
                       amountRupees: parseFloat(cashAmt) || 0,
                       accountId: cashAccountId,
+                      broker: cashBroker,
                     });
                     setCashModal(false);
                   } catch (e: any) {

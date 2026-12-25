@@ -70,6 +70,7 @@ import {
   updateTransaction,
 } from './src/db/database';
 import { resolveAutoCategoryMatch } from './src/utils/categoryMatcher';
+import { generatePublicCode } from './src/domain/identity';
 import { DARK_THEME, LIGHT_THEME } from './src/theme/colors';
 import { FONTS } from './src/theme/fonts';
 import {
@@ -164,6 +165,7 @@ function TackerAppContent() {
   const [invLots, setInvLots] = useState<InvestmentLot[]>([]);
   const [invDisposals, setInvDisposals] = useState<InvestmentDisposal[]>([]);
   const [brokerCashPaise, setBrokerCashPaise] = useState(0);
+  const [brokerCashByBroker, setBrokerCashByBroker] = useState<Record<string, number>>({});
   const [appLocked, setAppLocked] = useState(false);
   const [overlayGranted, setOverlayGranted] = useState(false);
   const [permsGranted, setPermsGranted] = useState(Platform.OS !== 'android');
@@ -303,7 +305,17 @@ function TackerAppContent() {
     setAllTransactions(allTxns);
     setAllExpenseTxns(allTxns.filter((t) => t.type === 'expense' && t.entryKind !== 'refund'));
     setPendingTransactions(pendings);
-    setSettings({ ...cfg, activeWorkspaceId: activeWsId, workspaceMode: 'personal' });
+    let persistedCode = cfg.publicCode ?? '';
+    if (!persistedCode) {
+      persistedCode = generatePublicCode();
+      await updateSettings({ publicCode: persistedCode });
+    }
+    setSettings({
+      ...cfg,
+      publicCode: persistedCode,
+      activeWorkspaceId: activeWsId,
+      workspaceMode: 'personal',
+    });
     setWorkspaces(wsListAll.filter((w) => w.type === 'personal'));
     setAccounts(accList);
     setAllAccounts(allAccList);
@@ -315,6 +327,7 @@ function TackerAppContent() {
     setInvMandates(portfolio.mandates);
     setInvLots(portfolio.lots);
     setBrokerCashPaise(portfolio.brokerCashPaise);
+    setBrokerCashByBroker(portfolio.brokerCashByBroker);
     setInvDisposals(portfolio.disposals);
     syncOverlayConfig(cfg.themeMode === 'dark', cats);
     syncPendingCount(pendings.length);
@@ -448,6 +461,20 @@ function TackerAppContent() {
     return (
       <View style={[styles.loader, { backgroundColor: theme.bgCanvas }]}>
         <ActivityIndicator size="large" color={theme.mainComp} />
+      </View>
+    );
+  }
+
+  if (appLocked && settings.appPinHash) {
+    return (
+      <View style={[styles.root, { backgroundColor: theme.bgCanvas }]}>
+        <StatusBar style={settings.themeMode === 'dark' ? 'light' : 'dark'} />
+        <PinLockModal
+          visible={true}
+          theme={theme}
+          storedPinHash={settings.appPinHash}
+          onUnlock={() => setAppLocked(false)}
+        />
       </View>
     );
   }
@@ -690,6 +717,7 @@ function TackerAppContent() {
                 lots={invLots}
                 disposals={invDisposals}
                 brokerCashPaise={brokerCashPaise}
+                brokerCashByBroker={brokerCashByBroker}
                 onApplyIpo={async (input) => {
                   await applyIpoMandate(input);
                   await refreshData();

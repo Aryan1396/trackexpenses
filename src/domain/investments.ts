@@ -61,11 +61,13 @@ export interface SaleCalculationResult {
  */
 export function calculateLotDisposal(input: {
   lots: InvestmentLotLike[];
+  symbol?: string;
+  broker?: string;
   unitsToSell: number;
   grossProceedsPaise: number;
   sellFeesPaise?: number;
 }): SaleCalculationResult {
-  const unitsToSell = Math.round(input.unitsToSell);
+  const unitsToSell = Math.round(input.unitsToSell * 10000) / 10000;
   const grossProceedsPaise = Math.round(input.grossProceedsPaise);
   const sellFeesPaise = Math.max(0, Math.round(input.sellFeesPaise ?? 0));
 
@@ -76,10 +78,27 @@ export function calculateLotDisposal(input: {
     throw new Error('Gross proceeds must be greater than 0.');
   }
 
-  const availableUnits = input.lots.reduce(
-    (sum, lot) => sum + Math.max(0, Math.round(lot.remainingUnits)),
-    0
-  );
+  const targetSymbol = input.symbol?.trim().toUpperCase();
+  const targetBroker = input.broker?.trim().toLowerCase();
+
+  // Filter by symbol & broker when provided, and sort FIFO by tradeDate then lot id.
+  const eligibleLots = input.lots
+    .filter((l) => {
+      if (l.remainingUnits <= 0) return false;
+      if (targetSymbol && l.symbol.trim().toUpperCase() !== targetSymbol) return false;
+      if (targetBroker && l.broker.trim().toLowerCase() !== targetBroker) return false;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      const dateCmp = a.tradeDate.localeCompare(b.tradeDate);
+      return dateCmp !== 0 ? dateCmp : a.id - b.id;
+    });
+
+  const availableUnits =
+    Math.round(
+      eligibleLots.reduce((sum, lot) => sum + Math.max(0, lot.remainingUnits), 0) * 10000
+    ) / 10000;
   if (unitsToSell > availableUnits) {
     throw new Error(`Cannot sell ${unitsToSell} units; only ${availableUnits} available.`);
   }
@@ -88,13 +107,13 @@ export function calculateLotDisposal(input: {
   let totalCostReleased = 0;
   const allocations: LotDisposalAllocation[] = [];
 
-  for (const lot of input.lots) {
+  for (const lot of eligibleLots) {
     if (remainingToSell <= 0) break;
-    const avail = Math.round(lot.remainingUnits);
+    const avail = Math.round(lot.remainingUnits * 10000) / 10000;
     if (avail <= 0) continue;
 
     const take = Math.min(avail, remainingToSell);
-    const newRemainingUnits = avail - take;
+    const newRemainingUnits = Math.max(0, Math.round((avail - take) * 10000) / 10000);
 
     // On full disposal of the lot, release exact remaining cost to prevent rounding residue.
     const costReleased =
@@ -116,7 +135,7 @@ export function calculateLotDisposal(input: {
     });
 
     totalCostReleased += costReleased;
-    remainingToSell -= take;
+    remainingToSell = Math.max(0, Math.round((remainingToSell - take) * 10000) / 10000);
   }
 
   const netProceedsPaise = grossProceedsPaise - sellFeesPaise;

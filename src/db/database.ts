@@ -558,7 +558,7 @@ async function writeBalancedJournalForTxn(
   db: SQLite.SQLiteDatabase,
   params: {
     workspaceId: number;
-    transactionId: number;
+    transactionId: number | null;
     kind: EntryKind;
     amountPaise: number;
     accountId: number;
@@ -2477,6 +2477,7 @@ export async function addKhataEntry(input: {
   accountId?: number | null;
   note?: string;
   date?: string;
+  allowExcess?: boolean;
 }): Promise<void> {
   const amountPaise = toPaise(input.amountRupees);
   if (amountPaise <= 0) {
@@ -2489,12 +2490,33 @@ export async function addKhataEntry(input: {
   const note = (input.note ?? '').trim();
 
   await db.withTransactionAsync(async () => {
-    const ownedPerson = await db.getFirstAsync<{ id: number }>(
-      'SELECT id FROM khata_people WHERE id = ? AND workspace_id = ?',
+    const ownedPerson = await db.getFirstAsync<{ id: number; net_balance_paise: number }>(
+      'SELECT id, net_balance_paise FROM khata_people WHERE id = ? AND workspace_id = ?',
       [input.personId, input.workspaceId]
     );
     if (!ownedPerson) {
       throw new Error('Khata person must belong to the active workspace.');
+    }
+
+    if (input.direction === 'you_received') {
+      if (ownedPerson.net_balance_paise <= 0) {
+        throw new Error('This person does not owe you anything to repay.');
+      }
+      if (amountPaise > ownedPerson.net_balance_paise && !input.allowExcess) {
+        throw new Error(
+          `Repayment exceeds what they owe you (${fromPaise(ownedPerson.net_balance_paise).toFixed(2)}).`
+        );
+      }
+    } else if (input.direction === 'you_repaid') {
+      if (ownedPerson.net_balance_paise >= 0) {
+        throw new Error('You do not owe this person anything to repay.');
+      }
+      const owed = Math.abs(ownedPerson.net_balance_paise);
+      if (amountPaise > owed && !input.allowExcess) {
+        throw new Error(
+          `Repayment exceeds what you owe them (${fromPaise(owed).toFixed(2)}).`
+        );
+      }
     }
 
     const entryRes = await db.runAsync(
@@ -2631,6 +2653,10 @@ export async function recordSplitExpense(input: {
   accountId?: number | null;
   date?: string;
 }): Promise<void> {
+  const personIds = input.participants.map((p) => p.personId);
+  if (new Set(personIds).size !== personIds.length) {
+    throw new Error('Duplicate participants are not allowed in a split.');
+  }
   const totalPaise = toPaise(input.totalRupees);
   const participantsList = [
     ...(input.includeYou
@@ -3146,19 +3172,53 @@ export async function importBusinessPartiesAtomic(
 
 async function getBrokerCashBalancePaiseTx(
   db: SQLite.SQLiteDatabase,
-  workspaceId: number
+  workspaceId: number,
+  broker?: string
 ): Promise<number> {
-  const row = await db.getFirstAsync<{ bal: number }>(
-    `SELECT COALESCE(SUM(
+  const cleanBroker = broker?.trim();
+  const row = cleanBroker
+    ? await db.getFirstAsync<{ bal: number }>(
+        `SELECT COALESCE(SUM(
+          CASE
+            WHEN direction IN ('deposit', 'sale_credit') THEN amount_paise
+            WHEN direction IN ('withdraw', 'buy_debit') THEN -amount_paise
+            ELSE 0
+          END
+        ), 0) AS bal FROM broker_cash_events WHERE workspace_id = ? AND LOWER(broker) = LOWER(?)`,
+        [workspaceId, cleanBroker]
+      )
+    : await db.getFirstAsync<{ bal: number }>(
+        `SELECT COALESCE(SUM(
+          CASE
+            WHEN direction IN ('deposit', 'sale_credit') THEN amount_paise
+            WHEN direction IN ('withdraw', 'buy_debit') THEN -amount_paise
+            ELSE 0
+          END
+        ), 0) AS bal FROM broker_cash_events WHERE workspace_id = ?`,
+        [workspaceId]
+      );
+  return Math.max(0, row?.bal ?? 0);
+}
+
+async function getBrokerCashByBrokerTx(
+  db: SQLite.SQLiteDatabase,
+  workspaceId: number
+): Promise<Record<string, number>> {
+  const rows = await db.getAllAsync<{ broker: string; bal: number }>(
+    `SELECT broker, COALESCE(SUM(
       CASE
         WHEN direction IN ('deposit', 'sale_credit') THEN amount_paise
         WHEN direction IN ('withdraw', 'buy_debit') THEN -amount_paise
         ELSE 0
       END
-    ), 0) AS bal FROM broker_cash_events WHERE workspace_id = ?`,
+    ), 0) AS bal FROM broker_cash_events WHERE workspace_id = ? GROUP BY broker`,
     [workspaceId]
   );
-  return Math.max(0, row?.bal ?? 0);
+  const map: Record<string, number> = {};
+  for (const r of rows) {
+    map[r.broker] = Math.max(0, r.bal ?? 0);
+  }
+  return map;
 }
 
 export async function getInvestmentPortfolio(workspaceId = 1): Promise<{
@@ -3166,15 +3226,16 @@ export async function getInvestmentPortfolio(workspaceId = 1): Promise<{
   lots: InvestmentLot[];
   disposals: InvestmentDisposal[];
   brokerCashPaise: number;
+  brokerCashByBroker: Record<string, number>;
 }> {
   const db = await getDb();
-  const [mRows, lRows, dRows, brokerCashPaise] = await Promise.all([
+  const [mRows, lRows, dRows, brokerCashPaise, brokerCashByBroker] = await Promise.all([
     db.getAllAsync<any>(
       'SELECT * FROM investment_mandates WHERE workspace_id = ? ORDER BY id DESC',
       [workspaceId]
     ),
     db.getAllAsync<any>(
-      'SELECT * FROM investment_lots WHERE workspace_id = ? ORDER BY id ASC',
+      'SELECT * FROM investment_lots WHERE workspace_id = ? ORDER BY trade_date ASC, id ASC',
       [workspaceId]
     ),
     db.getAllAsync<any>(
@@ -3182,6 +3243,7 @@ export async function getInvestmentPortfolio(workspaceId = 1): Promise<{
       [workspaceId]
     ),
     getBrokerCashBalancePaiseTx(db, workspaceId),
+    getBrokerCashByBrokerTx(db, workspaceId),
   ]);
 
   return {
@@ -3227,6 +3289,7 @@ export async function getInvestmentPortfolio(workspaceId = 1): Promise<{
       createdAt: r.created_at,
     })),
     brokerCashPaise,
+    brokerCashByBroker,
   };
 }
 
@@ -3253,6 +3316,7 @@ export async function applyIpoMandate(input: {
 
 export async function updateIpoAllotment(input: {
   mandateId: number;
+  action?: 'allot' | 'no_allotment';
   allottedRupees: number;
   unitsAllotted: number;
   tradeDate?: string;
@@ -3260,8 +3324,9 @@ export async function updateIpoAllotment(input: {
   const db = await getDb();
   const now = new Date().toISOString();
   const tradeDate = input.tradeDate ?? now.slice(0, 10);
+  const action = input.action ?? 'allot';
   const allottedPaise = toPaise(input.allottedRupees);
-  const units = Math.round(input.unitsAllotted);
+  const units = Math.round(input.unitsAllotted * 10000) / 10000;
 
   await db.withTransactionAsync(async () => {
     const m = await db.getFirstAsync<any>(
@@ -3271,7 +3336,7 @@ export async function updateIpoAllotment(input: {
     if (!m) throw new Error('IPO mandate not found.');
     if (m.status !== 'blocked') throw new Error('Mandate is already finalized.');
 
-    if (allottedPaise <= 0 || units <= 0) {
+    if (action === 'no_allotment') {
       await db.runAsync(
         'UPDATE investment_mandates SET status = ?, allotted_paise = 0, units_allotted = 0, updated_at = ? WHERE id = ?',
         ['released', now, m.id]
@@ -3279,15 +3344,30 @@ export async function updateIpoAllotment(input: {
       return;
     }
 
+    if (!Number.isFinite(allottedPaise) || allottedPaise <= 0) {
+      throw new Error('Enter a valid allotted amount greater than 0, or choose No Allotment.');
+    }
+    if (!Number.isFinite(units) || units <= 0) {
+      throw new Error('Enter valid allotted units greater than 0, or choose No Allotment.');
+    }
+
     if (allottedPaise > m.blocked_paise) {
       throw new Error('Allotted amount cannot exceed blocked mandate amount.');
     }
 
     if (m.account_id) {
-      await db.runAsync(
-        'UPDATE accounts SET current_balance_paise = current_balance_paise - ? WHERE id = ?',
-        [allottedPaise, m.account_id]
-      );
+      await writeBalancedJournalForTxn(db, {
+        workspaceId: m.workspace_id,
+        transactionId: null,
+        kind: 'investment_purchase',
+        amountPaise: allottedPaise,
+        accountId: m.account_id,
+        note: `IPO Allotment: ${m.symbol} (${units} units)`,
+        date: tradeDate,
+        createdAt: now,
+        idempotencyKey: `inv-ipo-${m.id}`,
+      });
+      await recalculateAllAccountBalances(db);
     }
 
     await db.runAsync(
@@ -3315,8 +3395,8 @@ export async function buyInvestmentLot(input: {
 }): Promise<void> {
   const symbol = input.symbol.trim().toUpperCase();
   if (!symbol) throw new Error('Instrument symbol is required.');
-  const units = Math.round(input.units);
-  if (units <= 0) throw new Error('Units must be greater than 0.');
+  const units = Math.round(input.units * 10000) / 10000;
+  if (!Number.isFinite(units) || units <= 0) throw new Error('Units must be greater than 0.');
   const costPaise = toPaise(input.totalCostRupees);
   const feesPaise = toPaise(input.feesRupees ?? 0);
   const totalOutflow = costPaise + feesPaise;
@@ -3329,37 +3409,49 @@ export async function buyInvestmentLot(input: {
 
   await db.withTransactionAsync(async () => {
     if (input.fundingSource === 'broker_cash') {
-      const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId);
+      const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId, broker);
       if (avail < totalOutflow) {
-        throw new Error('Insufficient settled broker cash.');
+        throw new Error(`Insufficient settled ${broker} cash.`);
       }
       await db.runAsync(
         'INSERT INTO broker_cash_events (workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)',
         [input.workspaceId, broker, 'buy_debit', totalOutflow, `Buy ${units} ${symbol}`, tradeDate, now]
       );
-    } else if (input.accountId) {
-      await db.runAsync(
-        'UPDATE accounts SET current_balance_paise = current_balance_paise - ? WHERE id = ?',
-        [totalOutflow, input.accountId]
-      );
     }
 
-    await db.runAsync(
+    const lotRes = await db.runAsync(
       'INSERT INTO investment_lots (workspace_id, symbol, broker, origin, total_units, remaining_units, total_cost_paise, remaining_cost_paise, fees_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [input.workspaceId, symbol, broker, 'market', units, units, totalOutflow, totalOutflow, feesPaise, tradeDate, now]
     );
+
+    if (input.fundingSource === 'bank' && input.accountId) {
+      await writeBalancedJournalForTxn(db, {
+        workspaceId: input.workspaceId,
+        transactionId: null,
+        kind: 'investment_purchase',
+        amountPaise: totalOutflow,
+        accountId: input.accountId,
+        note: `Buy ${units} ${symbol} (${broker})`,
+        date: tradeDate,
+        createdAt: now,
+        idempotencyKey: `inv-lot-${lotRes.lastInsertRowId}`,
+      });
+      await recalculateAllAccountBalances(db);
+    }
   });
 }
 
 export async function sellInvestmentUnits(input: {
   workspaceId: number;
   symbol: string;
+  broker?: string;
   unitsToSell: number;
   grossProceedsRupees: number;
   sellFeesRupees?: number;
   tradeDate?: string;
 }): Promise<void> {
   const symbol = input.symbol.trim().toUpperCase();
+  const brokerFilter = input.broker?.trim();
   const grossPaise = toPaise(input.grossProceedsRupees);
   const feesPaise = toPaise(input.sellFeesRupees ?? 0);
   const db = await getDb();
@@ -3367,10 +3459,15 @@ export async function sellInvestmentUnits(input: {
   const tradeDate = input.tradeDate ?? now.slice(0, 10);
 
   await db.withTransactionAsync(async () => {
-    const rows = await db.getAllAsync<any>(
-      'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND remaining_units > 0 ORDER BY id ASC',
-      [input.workspaceId, symbol]
-    );
+    const rows = brokerFilter
+      ? await db.getAllAsync<any>(
+          'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND LOWER(broker) = LOWER(?) AND remaining_units > 0 ORDER BY trade_date ASC, id ASC',
+          [input.workspaceId, symbol, brokerFilter]
+        )
+      : await db.getAllAsync<any>(
+          'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND remaining_units > 0 ORDER BY trade_date ASC, id ASC',
+          [input.workspaceId, symbol]
+        );
     const lots: InvestmentLot[] = rows.map((r) => ({
       id: r.id,
       workspaceId: r.workspace_id,
@@ -3388,6 +3485,8 @@ export async function sellInvestmentUnits(input: {
 
     const sale = calculateLotDisposal({
       lots,
+      symbol,
+      broker: brokerFilter,
       unitsToSell: input.unitsToSell,
       grossProceedsPaise: grossPaise,
       sellFeesPaise: feesPaise,
@@ -3401,7 +3500,7 @@ export async function sellInvestmentUnits(input: {
     }
 
     const firstLotId = sale.allocations[0]?.lotId ?? 0;
-    const broker = lots[0]?.broker ?? 'Groww';
+    const broker = brokerFilter || lots[0]?.broker || 'Groww';
 
     await db.runAsync(
       'INSERT INTO investment_disposals (workspace_id, lot_id, symbol, units_sold, gross_proceeds_paise, sell_fees_paise, net_proceeds_paise, cost_released_paise, realised_gain_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -3453,23 +3552,14 @@ export async function transferBrokerCash(input: {
   const date = now.slice(0, 10);
 
   await db.withTransactionAsync(async () => {
-    if (input.direction === 'deposit') {
-      await db.runAsync(
-        'UPDATE accounts SET current_balance_paise = current_balance_paise - ? WHERE id = ?',
-        [amountPaise, input.accountId]
-      );
-    } else {
-      const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId);
+    if (input.direction === 'withdraw') {
+      const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId, broker);
       if (avail < amountPaise) {
-        throw new Error('Insufficient settled broker cash to withdraw.');
+        throw new Error(`Insufficient settled ${broker} cash to withdraw.`);
       }
-      await db.runAsync(
-        'UPDATE accounts SET current_balance_paise = current_balance_paise + ? WHERE id = ?',
-        [amountPaise, input.accountId]
-      );
     }
 
-    await db.runAsync(
+    const evRes = await db.runAsync(
       'INSERT INTO broker_cash_events (workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [
         input.workspaceId,
@@ -3477,10 +3567,23 @@ export async function transferBrokerCash(input: {
         input.direction,
         amountPaise,
         input.accountId,
-        (input.note ?? '').trim() || (input.direction === 'deposit' ? 'Bank → Broker' : 'Broker → Bank'),
+        (input.note ?? '').trim() || (input.direction === 'deposit' ? `Bank → ${broker}` : `${broker} → Bank`),
         date,
         now,
       ]
     );
+
+    await writeBalancedJournalForTxn(db, {
+      workspaceId: input.workspaceId,
+      transactionId: null,
+      kind: input.direction === 'deposit' ? 'investment_purchase' : 'investment_withdrawal',
+      amountPaise,
+      accountId: input.accountId,
+      note: input.direction === 'deposit' ? `Deposit to ${broker}` : `Withdraw from ${broker}`,
+      date,
+      createdAt: now,
+      idempotencyKey: `inv-broker-${evRes.lastInsertRowId}`,
+    });
+    await recalculateAllAccountBalances(db);
   });
 }

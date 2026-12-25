@@ -38,6 +38,7 @@ import {
   calculateLotDisposal,
   summarizePortfolio,
 } from '../src/domain/investments.ts';
+import { computeFinancialSummary } from '../src/domain/financialSummary.ts';
 import { buildPaymentReminderMessage } from '../src/domain/reminders.ts';
 import {
   buildOutstandingPartiesCsv,
@@ -808,4 +809,43 @@ test('Investment lot disposal releases exact FIFO cost basis and computes realis
   assert.equal(summary.activeBlockedPaise, 1487500);
   assert.equal(summary.brokerCashPaise, 39500);
   assert.equal(summary.realisedGainPaise, 6167);
+});
+
+test('Regression: Financial summary excludes loans, transfers, card payments, and investments', () => {
+  const summary = computeFinancialSummary([
+    { id: 1, amount: 500, amountPaise: 50000, type: 'expense', entryKind: 'expense', categoryId: 1, paymentMode: 'UPI', note: 'Groceries', date: '2026-12-01', createdAt: '' },
+    { id: 2, amount: 5000, amountPaise: 500000, type: 'income', entryKind: 'income', categoryId: 1, paymentMode: 'UPI', note: 'Salary', date: '2026-12-01', createdAt: '' },
+    { id: 3, amount: 2000, amountPaise: 200000, type: 'expense', entryKind: 'loan_given', categoryId: 1, paymentMode: 'UPI', note: 'Lent Rahul', date: '2026-12-02', createdAt: '' },
+    { id: 4, amount: 1000, amountPaise: 100000, type: 'income', entryKind: 'loan_repayment_received', categoryId: 1, paymentMode: 'UPI', note: 'Rahul repaid', date: '2026-12-03', createdAt: '' },
+    { id: 5, amount: 3000, amountPaise: 300000, type: 'expense', entryKind: 'self_transfer', categoryId: 1, paymentMode: 'UPI', note: 'SBI to HDFC', date: '2026-12-04', createdAt: '' },
+    { id: 6, amount: 1500, amountPaise: 150000, type: 'expense', entryKind: 'credit_card_payment', categoryId: 1, paymentMode: 'UPI', note: 'Card bill', date: '2026-12-05', createdAt: '' },
+    { id: 7, amount: 10000, amountPaise: 1000000, type: 'expense', entryKind: 'investment_purchase', categoryId: 1, paymentMode: 'UPI', note: 'Invest', date: '2026-12-06', createdAt: '' },
+    { id: 8, amount: 200, amountPaise: 20000, type: 'income', entryKind: 'refund', categoryId: 1, paymentMode: 'UPI', note: 'Refund', date: '2026-12-07', createdAt: '' },
+  ]);
+  assert.equal(summary.grossExpensePaise, 50000);
+  assert.equal(summary.refundPaise, 20000);
+  assert.equal(summary.netExpensePaise, 30000);
+  assert.equal(summary.incomePaise, 500000);
+});
+
+test('Regression: Broker-separated FIFO disposal and malformed profile URL handling', () => {
+  const mixedLots = [
+    { id: 1, symbol: 'TCS', broker: 'Groww', origin: 'market' as const, totalUnits: 2, remainingUnits: 2, totalCostPaise: 200000, remainingCostPaise: 200000, feesPaise: 0, tradeDate: '2026-12-01' },
+    { id: 2, symbol: 'TCS', broker: 'Zerodha', origin: 'market' as const, totalUnits: 2, remainingUnits: 2, totalCostPaise: 300000, remainingCostPaise: 300000, feesPaise: 0, tradeDate: '2026-12-02' },
+  ];
+  const zerodhaSale = calculateLotDisposal({
+    lots: mixedLots,
+    symbol: 'TCS',
+    broker: 'Zerodha',
+    unitsToSell: 1.5,
+    grossProceedsPaise: 270000,
+    sellFeesPaise: 0,
+  });
+  assert.equal(zerodhaSale.allocations.length, 1);
+  assert.equal(zerodhaSale.allocations[0].lotId, 2);
+  assert.equal(zerodhaSale.costReleasedPaise, 225000);
+  assert.equal(zerodhaSale.realisedGainPaise, 45000);
+
+  assert.equal(parseTrackerQrOrLink('https://tracker.app/u/%E0%A4%A').kind, 'invalid');
+  assert.equal(parseTrackerQrOrLink('https://evil.com/u/@aryan').kind, 'invalid');
 });

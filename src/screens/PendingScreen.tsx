@@ -672,6 +672,13 @@ export function PendingScreen({
                           key={c.id}
                           onPress={async () => {
                             const selectedKind = kinds[p.id] ?? 'expense';
+                            if (selectedKind === 'refund' && !refundOriginMap[p.id]) {
+                              setErrorMap((prev) => ({
+                                ...prev,
+                                [p.id]: 'Select the original purchase to link this refund.',
+                              }));
+                              return;
+                            }
                             setErrorMap((prev) => ({ ...prev, [p.id]: '' }));
                             try {
                               await onApprovePending(

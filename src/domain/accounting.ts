@@ -14,7 +14,9 @@ export type EntryKind =
   | 'reversal'
   | 'opening_balance'
   | 'owner_contribution'
-  | 'owner_drawing';
+  | 'owner_drawing'
+  | 'investment_purchase'
+  | 'investment_withdrawal';
 
 export type LedgerBucket =
   | 'asset'
@@ -22,7 +24,8 @@ export type LedgerBucket =
   | 'income'
   | 'receivable'
   | 'payable'
-  | 'equity';
+  | 'equity'
+  | 'investment';
 
 export interface PostingLine {
   accountId: number | null;
@@ -150,6 +153,22 @@ export function buildJournalPostings(input: JournalBuildInput): PostingLine[] {
       lines = [
         { accountId: input.accountId, bucket: 'asset', deltaPaise: -amt },
         { accountId: null, bucket: 'equity', deltaPaise: amt },
+      ];
+      break;
+
+    case 'investment_purchase':
+      // Bank asset decreases (-amt), investment asset increases (+amt). Spending = 0.
+      lines = [
+        { accountId: input.accountId, bucket: 'asset', deltaPaise: -amt },
+        { accountId: null, bucket: 'investment', deltaPaise: amt },
+      ];
+      break;
+
+    case 'investment_withdrawal':
+      // Bank asset increases (+amt), investment asset decreases (-amt). Income = 0.
+      lines = [
+        { accountId: input.accountId, bucket: 'asset', deltaPaise: amt },
+        { accountId: null, bucket: 'investment', deltaPaise: -amt },
       ];
       break;
   }
