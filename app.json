@@ -28,6 +28,12 @@
       "expo-sqlite",
       "expo-font",
       "@react-native-google-signin/google-signin"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "44946f23-50e8-472b-bf75-05622b7ee8e2"
+      }
+    },
+    "owner": "aryan139"
   }
 }

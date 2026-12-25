@@ -4,7 +4,7 @@ export type ThemeMode = 'light' | 'dark';
 export type PeriodType = 'daily' | 'weekly' | 'monthly' | 'custom';
 export type EntryType = 'expense' | 'income';
 export type PaymentMode = 'UPI' | 'Cash' | 'Card';
-export type ScreenTab = 'home' | 'plan' | 'split' | 'activity' | 'investments' | 'pending' | 'accounts' | 'settings';
+export type ScreenTab = 'home' | 'plan' | 'split' | 'activity' | 'investments' | 'pending' | 'accounts' | 'settings' | 'add_expense' | 'add_income';
 export type WorkspaceType = 'personal' | 'business';
 export type AccountKind = 'cash' | 'bank' | 'savings' | 'current' | 'credit_card' | 'wallet';
 

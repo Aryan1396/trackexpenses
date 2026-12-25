@@ -92,7 +92,7 @@ import {
   Transaction,
   Workspace,
 } from './src/types';
-import type { SalaryPlanConfig } from './src/domain/salaryPlan';
+import { matchDebitToPlannedBill, type SalaryPlanConfig } from './src/domain/salaryPlan';
 import { useDoubleShake } from './src/hooks/useDoubleShake';
 import {
   canDrawOverlays,
@@ -119,6 +119,7 @@ import { AccountsScreen } from './src/screens/AccountsScreen';
 import { PlanScreen } from './src/screens/PlanScreen';
 import { KhataScreen } from './src/screens/KhataScreen';
 import { InvestmentsScreen } from './src/screens/InvestmentsScreen';
+import { AddTransactionScreen } from './src/screens/AddTransactionScreen';
 import { QuickAddModal } from './src/components/QuickAddModal';
 import { NewCategoryModal } from './src/components/NewCategoryModal';
 import { ShortcutPopupModal } from './src/components/ShortcutPopupModal';
@@ -290,6 +291,26 @@ function TackerAppContent() {
                   date: item.date,
                   createdAt: eventCreatedAt,
                 });
+              }
+              // Auto-track matching planned monthly expense or SIP/saving
+              try {
+                const wsCfg = await getSettings();
+                const wsId = wsCfg.activeWorkspaceId ?? 1;
+                const currentBills = await getRecurringBills(wsId);
+                const d = item.date ? new Date(item.date) : new Date();
+                const cycleKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                const matchedBill = matchDebitToPlannedBill({
+                  amountPaise: Math.round((Number(item.amount) || 0) * 100),
+                  merchantHint: item.merchantHint ?? '',
+                  note: item.note ?? '',
+                  bills: currentBills,
+                  cycleKey,
+                });
+                if (matchedBill) {
+                  await toggleRecurringBillPaid(matchedBill.id, cycleKey, true);
+                }
+              } catch {
+                // Planned item auto-match must never fail transaction capture
               }
             }
           }
@@ -597,14 +618,8 @@ function TackerAppContent() {
               onOpenAnalytics={() => switchTab('activity')}
               onEditTransaction={setEditingTxn}
               onDeleteTransaction={confirmDeleteTransaction}
-              onAddExpense={() => {
-                setAddInitialType('expense');
-                setAddVisible(true);
-              }}
-              onAddIncome={() => {
-                setAddInitialType('income');
-                setAddVisible(true);
-              }}
+              onAddExpense={() => switchTab('add_expense')}
+              onAddIncome={() => switchTab('add_income')}
               onOpenAccounts={() => switchTab('accounts')}
               onOpenPlan={() => switchTab('plan')}
               onOpenKhata={() => switchTab('split')}
@@ -619,6 +634,29 @@ function TackerAppContent() {
             />
           )}
 
+          {(activeTab === 'add_expense' || activeTab === 'add_income') && (
+            <View style={styles.paddedScreen}>
+              <AddTransactionScreen
+                initialType={activeTab === 'add_income' ? 'income' : 'expense'}
+                categories={categories}
+                accounts={accounts}
+                theme={theme}
+                currency={settings.currency}
+                onCancel={() => switchTab('home')}
+                onOpenNewCategory={() => setNewCatVisible(true)}
+                onSave={async (data) => {
+                  await addTransaction({
+                    ...data,
+                    workspaceId: settings.activeWorkspaceId ?? 1,
+                  });
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                  switchTab('home');
+                }}
+              />
+            </View>
+          )}
+
           {activeTab === 'plan' && (
             <View style={styles.paddedScreen}>
               <PlanScreen
@@ -629,17 +667,21 @@ function TackerAppContent() {
                 goals={savingsGoals}
                 bills={recurringBills}
                 transactions={transactions}
+                categories={categories}
                 monthlyBudget={settings.monthlyBudget}
-                availableCashPaise={Math.max(
-                  0,
-                  accounts
+                onSaveMonthlyBudget={async (budget) => {
+                  await handleUpdateSettings({ monthlyBudget: budget });
+                }}
+                availableCashPaise={(() => {
+                  const liquid = accounts
                     .filter((a) => !a.isArchived && a.kind !== 'credit_card')
-                    .reduce((s, a) => s + a.currentBalancePaise, 0) -
-                    invMandates.reduce(
-                      (s, m) => s + (m.status === 'blocked' ? m.blockedPaise : 0),
-                      0
-                    )
-                )}
+                    .reduce((s, a) => s + a.currentBalancePaise, 0);
+                  const blocked = invMandates.reduce(
+                    (s, m) => s + (m.status === 'blocked' ? m.blockedPaise : 0),
+                    0
+                  );
+                  return liquid > 0 ? Math.max(0, liquid - blocked) : undefined;
+                })()}
                 onSaveSalaryPlan={async (input) => {
                   await saveSalaryPlan(input);
                   await refreshData();

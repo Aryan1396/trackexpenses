@@ -13,7 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Account, Category, KhataDirection, KhataEntry, KhataPerson, PaymentMode, SplitGroup } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
-import { formatPaise, toPaise } from '../domain/money';
+import { formatPaise, fromPaise, parseStrictRupeesToPaise, toPaise } from '../domain/money';
 import { calculateSplitBreakdown, SplitMethod } from '../domain/splitting';
 import {
   buildShareInviteMessage,
@@ -110,6 +110,8 @@ export function KhataScreen({
   );
   const [splitCategoryId, setSplitCategoryId] = useState<number>(categories[0]?.id ?? 1);
   const [splitGroupId, setSplitGroupId] = useState<number | null>(groups[0]?.id ?? null);
+  const [splitMemberInput, setSplitMemberInput] = useState('');
+  const [splitInvitePendingName, setSplitInvitePendingName] = useState('');
   const [groupModal, setGroupModal] = useState(false);
   const [groupName, setGroupName] = useState('');
 
@@ -473,6 +475,503 @@ export function KhataScreen({
     );
   }
 
+  if (splitModal) {
+    const verifiedPeople = people.filter((p) => !p.isGuest && (p.handle || p.publicCode));
+    const handleAddMemberInline = async () => {
+      const raw = splitMemberInput.trim();
+      if (!raw) {
+        setSplitError('Enter a @username or 8-digit Tracker ID.');
+        return;
+      }
+      const parsed = parseTrackerQrOrLink(raw);
+      if (parsed.kind === 'upi_rejected') {
+        setSplitError(parsed.message);
+        return;
+      }
+      if (parsed.kind === 'invalid') {
+        setSplitInvitePendingName(raw);
+        setSplitError(
+          `"${raw}" does not have a Tracker ID or @username yet. Share an invite link first so they can join Tracker.`
+        );
+        return;
+      }
+      setSplitInvitePendingName('');
+      setSplitError('');
+      const match = verifiedPeople.find(
+        (p) =>
+          (parsed.kind === 'tracker_handle' && p.handle === parsed.handle) ||
+          (parsed.kind === 'tracker_code' && p.publicCode === parsed.publicCode)
+      );
+      if (match) {
+        setSplitSelectedIds((prev) => (prev.includes(match.id) ? prev : [...prev, match.id]));
+        setSplitMemberInput('');
+        return;
+      }
+      const displayName =
+        parsed.kind === 'tracker_handle' ? `@${parsed.handle}` : `ID ${formatPublicCode(parsed.publicCode)}`;
+      const created = await onAddPerson({
+        workspaceId,
+        name: displayName,
+        handle: parsed.kind === 'tracker_handle' ? parsed.handle : '',
+        publicCode: parsed.kind === 'tracker_code' ? parsed.publicCode : '',
+        isGuest: false,
+      });
+      setSplitSelectedIds((prev) => [...prev, created.id]);
+      setSplitMemberInput('');
+    };
+
+    return (
+      <View style={styles.container}>
+        <View style={styles.rowBetween}>
+          <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>Split Expense</Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {onCreateGroup && (
+              <Pressable
+                onPress={() => setGroupModal(true)}
+                style={[styles.backBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+              >
+                <Text style={[styles.backText, { color: theme.mainComp }]}>+ Group</Text>
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => setSplitModal(false)}
+              style={[styles.backBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+            >
+              <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
+              <Text style={[styles.backText, { color: theme.textPrimary }]}>Back</Text>
+            </Pressable>
+          </View>
+        </View>
+
+        <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+          <TextInput
+            value={splitTitle}
+            onChangeText={setSplitTitle}
+            placeholder="Title (e.g. Dinner, Trip)"
+            placeholderTextColor={theme.textSecondary}
+            style={[
+              styles.input,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+            ]}
+          />
+          <TextInput
+            value={splitAmt}
+            onChangeText={(t) => {
+              setSplitAmt(t);
+              setSplitError('');
+            }}
+            keyboardType="numeric"
+            placeholder={`Total paid by you (${currency})`}
+            placeholderTextColor={theme.textSecondary}
+            style={[
+              styles.input,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+            ]}
+          />
+
+          {/* Inline Member Input + Add Member Button */}
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+              SPLIT WITH (TRACKER @USERNAME OR 8-DIGIT ID)
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <TextInput
+                value={splitMemberInput}
+                onChangeText={(t) => {
+                  setSplitMemberInput(t);
+                  setSplitInvitePendingName('');
+                  setSplitError('');
+                }}
+                autoCapitalize="none"
+                placeholder="@username or 5826 1409"
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+              <Pressable
+                onPress={handleAddMemberInline}
+                style={[styles.saveHandleBtn, { paddingVertical: 12, backgroundColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>+ Add member</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {splitInvitePendingName ? (
+            <View style={[styles.sharePreviewBox, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+              <Text style={[styles.itemSub, { color: theme.textPrimary }]}>
+                {splitInvitePendingName} needs a Tracker ID or @username before splitting. Share your invite link first:
+              </Text>
+              <Pressable
+                onPress={async () => {
+                  await Share.share({
+                    message: buildShareInviteMessage({
+                      inviterName: userName,
+                      handle: userHandle || undefined,
+                      publicCode: effectivePublicCode || undefined,
+                      contextLabel: splitTitle.trim() || 'Shared Expense',
+                    }),
+                  }).catch(() => {});
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp, flex: 0 }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                  Share Invite Link
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {verifiedPeople.length > 0 && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {verifiedPeople.map((p) => {
+                const selected = splitSelectedIds.includes(p.id);
+                const tag = p.handle ? `@${p.handle}` : p.publicCode ? formatPublicCode(p.publicCode) : '';
+                return (
+                  <Pressable
+                    key={`split-${p.id}`}
+                    onPress={() =>
+                      setSplitSelectedIds((prev) =>
+                        selected ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                      )
+                    }
+                    style={[
+                      styles.modeChip,
+                      {
+                        flex: 0,
+                        paddingHorizontal: 10,
+                        backgroundColor: selected ? theme.mainComp : theme.bgSubtle,
+                        borderColor: selected ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.modeText,
+                        { color: selected ? theme.mainCompText : theme.textPrimary },
+                      ]}
+                    >
+                      {p.name} ({tag})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+
+          {groups.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              <Pressable
+                onPress={() => setSplitGroupId(null)}
+                style={[
+                  styles.modeChip,
+                  {
+                    flex: 0,
+                    paddingHorizontal: 10,
+                    backgroundColor: splitGroupId === null ? theme.mainComp : theme.bgSubtle,
+                    borderColor: splitGroupId === null ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text style={[styles.modeText, { color: splitGroupId === null ? theme.mainCompText : theme.textPrimary }]}>
+                  No Group
+                </Text>
+              </Pressable>
+              {groups.map((g) => {
+                const active = splitGroupId === g.id;
+                return (
+                  <Pressable
+                    key={`sg-${g.id}`}
+                    onPress={() => setSplitGroupId(g.id)}
+                    style={[
+                      styles.modeChip,
+                      {
+                        flex: 0,
+                        paddingHorizontal: 10,
+                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                        borderColor: active ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                      {g.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          {accounts.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {accounts.map((acc) => {
+                const active = splitAccountId === acc.id;
+                return (
+                  <Pressable
+                    key={`sa-${acc.id}`}
+                    onPress={() => {
+                      setSplitAccountId(acc.id);
+                      setSplitMode(
+                        acc.kind === 'cash' ? 'Cash' : acc.kind === 'credit_card' ? 'Card' : 'UPI'
+                      );
+                    }}
+                    style={[
+                      styles.modeChip,
+                      {
+                        flex: 0,
+                        paddingHorizontal: 10,
+                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                        borderColor: active ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                      {acc.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          {categories.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {categories.map((c) => {
+                const active = splitCategoryId === c.id;
+                return (
+                  <Pressable
+                    key={`sc-${c.id}`}
+                    onPress={() => setSplitCategoryId(c.id)}
+                    style={[
+                      styles.modeChip,
+                      {
+                        flex: 0,
+                        paddingHorizontal: 10,
+                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                        borderColor: active ? theme.mainComp : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                      {c.emoji} {c.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          <Pressable
+            onPress={() => setSplitIncludeYou((v) => !v)}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+          >
+            <Ionicons
+              name={splitIncludeYou ? 'checkbox' : 'square-outline'}
+              size={18}
+              color={splitIncludeYou ? theme.mainComp : theme.textSecondary}
+            />
+            <Text style={[styles.itemSub, { color: theme.textPrimary }]}>
+              Include yourself in split
+            </Text>
+          </Pressable>
+
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {(
+              [
+                { id: 'equal', label: 'Equal' },
+                { id: 'exact', label: 'Exact ₹' },
+                { id: 'percentage', label: '%' },
+                { id: 'shares', label: 'Shares' },
+              ] as Array<{ id: SplitMethod; label: string }>
+            ).map((m) => (
+              <Pressable
+                key={m.id}
+                onPress={() => {
+                  setSplitError('');
+                  setSplitMethod(m.id);
+                }}
+                style={[
+                  styles.modeChip,
+                  {
+                    backgroundColor: splitMethod === m.id ? theme.mainComp : theme.bgSubtle,
+                    borderColor: splitMethod === m.id ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.modeText,
+                    { color: splitMethod === m.id ? theme.mainCompText : theme.textPrimary },
+                  ]}
+                >
+                  {m.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {splitMethod !== 'equal' && (
+            <View style={{ gap: 6 }}>
+              {splitIncludeYou && (
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.itemSub, { color: theme.textPrimary }]}>You</Text>
+                  <TextInput
+                    value={splitValues.you ?? ''}
+                    onChangeText={(t) => {
+                      setSplitError('');
+                      setSplitValues((prev) => ({ ...prev, you: sanitizeAmountInput(t) }));
+                    }}
+                    keyboardType="numeric"
+                    placeholder={splitMethod === 'percentage' ? '%' : splitMethod === 'shares' ? 'Shares' : currency}
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.input,
+                      { width: 110, paddingVertical: 6, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                    ]}
+                  />
+                </View>
+              )}
+              {verifiedPeople
+                .filter((p) => splitSelectedIds.includes(p.id))
+                .map((p) => {
+                  const key = `person:${p.id}`;
+                  return (
+                    <View key={`val-${p.id}`} style={styles.rowBetween}>
+                      <Text style={[styles.itemSub, { color: theme.textPrimary }]}>{p.name}</Text>
+                      <TextInput
+                        value={splitValues[key] ?? ''}
+                        onChangeText={(t) => {
+                          setSplitError('');
+                          setSplitValues((prev) => ({ ...prev, [key]: sanitizeAmountInput(t) }));
+                        }}
+                        keyboardType="numeric"
+                        placeholder={splitMethod === 'percentage' ? '%' : splitMethod === 'shares' ? 'Shares' : currency}
+                        placeholderTextColor={theme.textSecondary}
+                        style={[
+                          styles.input,
+                          { width: 110, paddingVertical: 6, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                        ]}
+                      />
+                    </View>
+                  );
+                })}
+            </View>
+          )}
+
+          {(() => {
+            let totalPaise = 0;
+            try {
+              totalPaise = parseStrictRupeesToPaise(splitAmt, 'Total');
+            } catch {
+              return null;
+            }
+            const selectedPeople = verifiedPeople.filter((p) => splitSelectedIds.includes(p.id));
+            if (totalPaise <= 0 || selectedPeople.length === 0) return null;
+            const toVal = (raw: string | undefined) => {
+              const n = parseFloat(raw ?? '') || 0;
+              return splitMethod === 'exact' ? toPaise(n) : n;
+            };
+            try {
+              const preview = calculateSplitBreakdown({
+                totalPaise,
+                method: splitMethod,
+                participants: [
+                  ...(splitIncludeYou
+                    ? [{ participantId: 'you', name: 'You', isYou: true, value: toVal(splitValues.you) }]
+                    : []),
+                  ...selectedPeople.map((p) => ({
+                    participantId: `person:${p.id}`,
+                    name: p.name,
+                    isYou: false,
+                    value: toVal(splitValues[`person:${p.id}`]),
+                  })),
+                ],
+              });
+              return (
+                <Text style={[styles.itemSub, { color: theme.income }]}>
+                  Your expense: {formatPaise(preview.yourExpensePaise, currency)} • Friends owe:{' '}
+                  {formatPaise(preview.totalReceivablePaise, currency)}
+                </Text>
+              );
+            } catch (err: any) {
+              return (
+                <Text style={[styles.itemSub, { color: theme.expense }]}>
+                  {err?.message || 'Check split values.'}
+                </Text>
+              );
+            }
+          })()}
+
+          {splitError ? (
+            <Text style={[styles.errorText, { color: theme.expense }]}>{splitError}</Text>
+          ) : null}
+
+          <View style={styles.modalActions}>
+            <Pressable
+              onPress={() => setSplitModal(false)}
+              style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+            >
+              <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              onPress={async () => {
+                const selectedPeople = verifiedPeople.filter((p) => splitSelectedIds.includes(p.id));
+                let totalPaise = 0;
+                try {
+                  totalPaise = parseStrictRupeesToPaise(splitAmt, 'Total');
+                } catch (err: any) {
+                  setSplitError(err?.message || 'Enter a valid amount greater than 0.');
+                  return;
+                }
+                if (totalPaise <= 0) {
+                  setSplitError('Please enter an amount greater than 0.');
+                  return;
+                }
+                if (selectedPeople.length === 0) {
+                  setSplitError('Add at least one friend with a Tracker ID or @username.');
+                  return;
+                }
+                if (!onRecordSplit) return;
+                setSplitError('');
+                const toVal = (raw: string | undefined) => {
+                  const n = parseFloat(raw ?? '') || 0;
+                  return splitMethod === 'exact' ? toPaise(n) : n;
+                };
+                try {
+                  await onRecordSplit({
+                    workspaceId,
+                    groupId: splitGroupId,
+                    title: splitTitle.trim() || 'Shared Expense',
+                    totalRupees: fromPaise(totalPaise),
+                    method: splitMethod,
+                    includeYou: splitIncludeYou,
+                    yourValue: splitMethod === 'equal' ? undefined : toVal(splitValues.you),
+                    participants: selectedPeople.map((p) => ({
+                      personId: p.id,
+                      name: p.name,
+                      value: splitMethod === 'equal' ? undefined : toVal(splitValues[`person:${p.id}`]),
+                    })),
+                    categoryId: splitCategoryId,
+                    paymentMode: splitMode,
+                    accountId: splitAccountId,
+                  });
+                  setSplitModal(false);
+                } catch (err: any) {
+                  setSplitError(err?.message || 'Invalid split values.');
+                }
+              }}
+              style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+            >
+              <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Save Split</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <View style={styles.topHeader}>
@@ -537,10 +1036,12 @@ export function KhataScreen({
 
       {/* Equal-width Primary Split Actions */}
       <View style={{ flexDirection: 'row', gap: 10 }}>
-        {people.length > 0 && onRecordSplit && (
+        {onRecordSplit && (
           <Pressable
             onPress={() => {
               setSplitSelectedIds([]);
+              setSplitMemberInput('');
+              setSplitInvitePendingName('');
               setSplitMethod('equal');
               setSplitValues({});
               setSplitError('');
@@ -1076,417 +1577,6 @@ export function KhataScreen({
             >
               <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Close</Text>
             </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Split Bill Modal */}
-      <Modal
-        visible={splitModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSplitModal(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View
-            style={[
-              styles.modalCard,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
-            ]}
-          >
-            <View style={styles.rowBetween}>
-              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
-                Split Expense
-              </Text>
-              {onCreateGroup && (
-                <Pressable onPress={() => setGroupModal(true)}>
-                  <Text style={[styles.backText, { color: theme.mainComp }]}>
-                    + New Group
-                  </Text>
-                </Pressable>
-              )}
-            </View>
-
-            <ScrollView
-              style={{ maxHeight: 420 }}
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={{ gap: 10, paddingBottom: 4 }}
-            >
-            <TextInput
-              value={splitTitle}
-              onChangeText={setSplitTitle}
-              placeholder="Title (e.g. Dinner, Trip)"
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-              ]}
-            />
-            <TextInput
-              value={splitAmt}
-              onChangeText={(t) => setSplitAmt(sanitizeAmountInput(t))}
-              keyboardType="numeric"
-              placeholder={`Total paid by you (${currency})`}
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-              ]}
-            />
-
-            {groups.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                <Pressable
-                  onPress={() => setSplitGroupId(null)}
-                  style={[
-                    styles.modeChip,
-                    {
-                      flex: 0,
-                      paddingHorizontal: 10,
-                      backgroundColor: splitGroupId === null ? theme.mainComp : theme.bgSubtle,
-                      borderColor: splitGroupId === null ? theme.mainComp : theme.border,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.modeText, { color: splitGroupId === null ? theme.mainCompText : theme.textPrimary }]}>
-                    No Group
-                  </Text>
-                </Pressable>
-                {groups.map((g) => {
-                  const active = splitGroupId === g.id;
-                  return (
-                    <Pressable
-                      key={`sg-${g.id}`}
-                      onPress={() => setSplitGroupId(g.id)}
-                      style={[
-                        styles.modeChip,
-                        {
-                          flex: 0,
-                          paddingHorizontal: 10,
-                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                          borderColor: active ? theme.mainComp : theme.border,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
-                        {g.name}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            )}
-
-            {accounts.length > 0 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                {accounts.map((acc) => {
-                  const active = splitAccountId === acc.id;
-                  return (
-                    <Pressable
-                      key={`sa-${acc.id}`}
-                      onPress={() => {
-                        setSplitAccountId(acc.id);
-                        setSplitMode(
-                          acc.kind === 'cash' ? 'Cash' : acc.kind === 'credit_card' ? 'Card' : 'UPI'
-                        );
-                      }}
-                      style={[
-                        styles.modeChip,
-                        {
-                          flex: 0,
-                          paddingHorizontal: 10,
-                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                          borderColor: active ? theme.mainComp : theme.border,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
-                        {acc.name}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            ) : (
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
-                  const active = splitMode === m;
-                  return (
-                    <Pressable
-                      key={`sm-${m}`}
-                      onPress={() => setSplitMode(m)}
-                      style={[
-                        styles.modeChip,
-                        {
-                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                          borderColor: active ? theme.mainComp : theme.border,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
-                        {m}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            )}
-
-            {categories.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                {categories.map((c) => {
-                  const active = splitCategoryId === c.id;
-                  return (
-                    <Pressable
-                      key={`sc-${c.id}`}
-                      onPress={() => setSplitCategoryId(c.id)}
-                      style={[
-                        styles.modeChip,
-                        {
-                          flex: 0,
-                          paddingHorizontal: 10,
-                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                          borderColor: active ? theme.mainComp : theme.border,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
-                        {c.emoji} {c.name}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            )}
-
-            <Pressable
-              onPress={() => setSplitIncludeYou((v) => !v)}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
-            >
-              <Ionicons
-                name={splitIncludeYou ? 'checkbox' : 'square-outline'}
-                size={18}
-                color={splitIncludeYou ? theme.mainComp : theme.textSecondary}
-              />
-              <Text style={[styles.itemSub, { color: theme.textPrimary }]}>
-                Include yourself in split
-              </Text>
-            </Pressable>
-
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {people.map((p) => {
-                const selected = splitSelectedIds.includes(p.id);
-                return (
-                  <Pressable
-                    key={`split-${p.id}`}
-                    onPress={() =>
-                      setSplitSelectedIds((prev) =>
-                        selected ? prev.filter((id) => id !== p.id) : [...prev, p.id]
-                      )
-                    }
-                    style={[
-                      styles.modeChip,
-                      {
-                        flex: 0,
-                        paddingHorizontal: 10,
-                        backgroundColor: selected ? theme.mainComp : theme.bgSubtle,
-                        borderColor: selected ? theme.mainComp : theme.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.modeText,
-                        { color: selected ? theme.mainCompText : theme.textPrimary },
-                      ]}
-                    >
-                      {p.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={{ flexDirection: 'row', gap: 6 }}>
-              {(
-                [
-                  { id: 'equal', label: 'Equal' },
-                  { id: 'exact', label: 'Exact ₹' },
-                  { id: 'percentage', label: '%' },
-                  { id: 'shares', label: 'Shares' },
-                ] as Array<{ id: SplitMethod; label: string }>
-              ).map((m) => (
-                <Pressable
-                  key={m.id}
-                  onPress={() => {
-                    setSplitError('');
-                    setSplitMethod(m.id);
-                  }}
-                  style={[
-                    styles.modeChip,
-                    {
-                      backgroundColor: splitMethod === m.id ? theme.mainComp : theme.bgSubtle,
-                      borderColor: splitMethod === m.id ? theme.mainComp : theme.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.modeText,
-                      { color: splitMethod === m.id ? theme.mainCompText : theme.textPrimary },
-                    ]}
-                  >
-                    {m.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            {splitMethod !== 'equal' && (
-              <View style={{ gap: 6 }}>
-                {splitIncludeYou && (
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.itemSub, { color: theme.textPrimary }]}>You</Text>
-                    <TextInput
-                      value={splitValues.you ?? ''}
-                      onChangeText={(t) => {
-                        setSplitError('');
-                        setSplitValues((prev) => ({ ...prev, you: sanitizeAmountInput(t) }));
-                      }}
-                      keyboardType="numeric"
-                      placeholder={splitMethod === 'percentage' ? '%' : splitMethod === 'shares' ? 'Shares' : currency}
-                      placeholderTextColor={theme.textSecondary}
-                      style={[
-                        styles.input,
-                        { width: 110, paddingVertical: 6, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-                      ]}
-                    />
-                  </View>
-                )}
-                {people
-                  .filter((p) => splitSelectedIds.includes(p.id))
-                  .map((p) => {
-                    const key = `person:${p.id}`;
-                    return (
-                      <View key={`val-${p.id}`} style={styles.rowBetween}>
-                        <Text style={[styles.itemSub, { color: theme.textPrimary }]}>{p.name}</Text>
-                        <TextInput
-                          value={splitValues[key] ?? ''}
-                          onChangeText={(t) => {
-                            setSplitError('');
-                            setSplitValues((prev) => ({ ...prev, [key]: sanitizeAmountInput(t) }));
-                          }}
-                          keyboardType="numeric"
-                          placeholder={splitMethod === 'percentage' ? '%' : splitMethod === 'shares' ? 'Shares' : currency}
-                          placeholderTextColor={theme.textSecondary}
-                          style={[
-                            styles.input,
-                            { width: 110, paddingVertical: 6, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-                          ]}
-                        />
-                      </View>
-                    );
-                  })}
-              </View>
-            )}
-
-            {(() => {
-              const totalPaise = toPaise(parseFloat(splitAmt) || 0);
-              const selectedPeople = people.filter((p) => splitSelectedIds.includes(p.id));
-              if (totalPaise <= 0 || selectedPeople.length === 0) return null;
-              const toVal = (raw: string | undefined) => {
-                const n = parseFloat(raw ?? '') || 0;
-                return splitMethod === 'exact' ? toPaise(n) : n;
-              };
-              try {
-                const preview = calculateSplitBreakdown({
-                  totalPaise,
-                  method: splitMethod,
-                  participants: [
-                    ...(splitIncludeYou
-                      ? [{ participantId: 'you', name: 'You', isYou: true, value: toVal(splitValues.you) }]
-                      : []),
-                    ...selectedPeople.map((p) => ({
-                      participantId: `person:${p.id}`,
-                      name: p.name,
-                      isYou: false,
-                      value: toVal(splitValues[`person:${p.id}`]),
-                    })),
-                  ],
-                });
-                return (
-                  <Text style={[styles.itemSub, { color: theme.income }]}>
-                    Your expense: {formatPaise(preview.yourExpensePaise, currency)} • You will receive:{' '}
-                    {formatPaise(preview.totalReceivablePaise, currency)}
-                  </Text>
-                );
-              } catch (err: any) {
-                return (
-                  <Text style={[styles.itemSub, { color: theme.expense }]}>
-                    {err?.message || 'Check split values.'}
-                  </Text>
-                );
-              }
-            })()}
-
-            {splitError ? (
-              <Text style={[styles.itemSub, { color: theme.expense }]}>{splitError}</Text>
-            ) : null}
-            </ScrollView>
-
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setSplitModal(false)}
-                style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
-              >
-                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                onPress={async () => {
-                  const totalRupees = parseFloat(splitAmt) || 0;
-                  const selectedPeople = people.filter((p) => splitSelectedIds.includes(p.id));
-                  if (totalRupees <= 0) {
-                    setSplitError('Please enter an amount greater than 0.');
-                    return;
-                  }
-                  if (selectedPeople.length === 0) {
-                    setSplitError('Select at least one person to split with.');
-                    return;
-                  }
-                  if (!onRecordSplit) return;
-                  setSplitError('');
-                  const toVal = (raw: string | undefined) => {
-                    const n = parseFloat(raw ?? '') || 0;
-                    return splitMethod === 'exact' ? toPaise(n) : n;
-                  };
-                  try {
-                    await onRecordSplit({
-                      workspaceId,
-                      groupId: splitGroupId,
-                      title: splitTitle.trim() || 'Shared Expense',
-                      totalRupees,
-                      method: splitMethod,
-                      includeYou: splitIncludeYou,
-                      yourValue: splitMethod === 'equal' ? undefined : toVal(splitValues.you),
-                      participants: selectedPeople.map((p) => ({
-                        personId: p.id,
-                        name: p.name,
-                        value: splitMethod === 'equal' ? undefined : toVal(splitValues[`person:${p.id}`]),
-                      })),
-                      categoryId: splitCategoryId,
-                      paymentMode: splitMode,
-                      accountId: splitAccountId,
-                    });
-                    setSplitModal(false);
-                  } catch (err: any) {
-                    setSplitError(err?.message || 'Invalid split values.');
-                  }
-                }}
-                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
-              >
-                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Save Split</Text>
-              </Pressable>
-            </View>
           </View>
         </View>
       </Modal>

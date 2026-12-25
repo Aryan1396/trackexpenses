@@ -199,3 +199,43 @@ export function calculateSafeToSpend(params: {
     dailySafePaise,
   };
 }
+
+export const PLANNED_SAVING_PREFIX = '[SIP] ';
+
+export function isPlannedSavingTitle(title: string): boolean {
+  return title.trim().startsWith(PLANNED_SAVING_PREFIX);
+}
+
+export function formatPlannedItemTitle(title: string): string {
+  return title.trim().replace(/^\[SIP\]\s*/i, '').trim();
+}
+
+export function matchDebitToPlannedBill<
+  T extends { id: number; title: string; amountPaise: number; paidCycleKey: string }
+>(params: {
+  amountPaise: number;
+  merchantHint?: string;
+  note?: string;
+  bills: T[];
+  cycleKey: string;
+}): T | null {
+  const unpaid = params.bills.filter((b) => b.paidCycleKey !== params.cycleKey);
+  if (unpaid.length === 0 || params.amountPaise <= 0) return null;
+  const hay = `${params.merchantHint ?? ''} ${params.note ?? ''}`.toLowerCase();
+
+  // 1. Prefer exact amount + keyword match
+  for (const b of unpaid) {
+    if (Math.abs(b.amountPaise - params.amountPaise) <= 100) {
+      const words = formatPlannedItemTitle(b.title)
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length >= 3);
+      if (words.some((w) => hay.includes(w))) {
+        return b;
+      }
+    }
+  }
+  // 2. Fallback: exact paise match when only one unpaid bill has that exact amount
+  const exactMatches = unpaid.filter((b) => b.amountPaise === params.amountPaise);
+  return exactMatches.length === 1 ? exactMatches[0] : null;
+}

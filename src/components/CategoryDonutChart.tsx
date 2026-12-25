@@ -35,7 +35,7 @@ export function CategoryDonutChart({
   const topSlices = slices.filter((s) => s.amount > 0).slice(0, 5);
 
   return (
-    <View style={styles.row}>
+    <View style={styles.container}>
       <View style={[styles.chartWrap, { width: size, height: size }]}>
         <Svg width={size} height={size}>
           <G rotation="-90" origin={`${size / 2}, ${size / 2}`}>
@@ -86,7 +86,10 @@ export function CategoryDonutChart({
           topSlices.map((s) => {
             const pct = Math.round((s.amount / safeTotal) * 100);
             return (
-              <View key={s.id} style={styles.legendRow}>
+              <View
+                key={s.id}
+                style={[styles.legendRow, { borderBottomColor: theme.border }]}
+              >
                 <View style={styles.legendLeft}>
                   <View style={[styles.dot, { backgroundColor: s.color }]} />
                   <Text
@@ -96,7 +99,10 @@ export function CategoryDonutChart({
                     {s.emoji} {s.name}
                   </Text>
                 </View>
-                <Text style={[styles.legendPct, { color: s.color }]}>{pct}%</Text>
+                <Text numberOfLines={1} style={[styles.legendAmt, { color: theme.textPrimary }]}>
+                  {formatShortCurrency(s.amount, currency)}{' '}
+                  <Text style={{ color: s.color, fontWeight: '800' }}>({pct}%)</Text>
+                </Text>
               </View>
             );
           })
@@ -107,8 +113,7 @@ export function CategoryDonutChart({
 }
 
 const styles = StyleSheet.create({
-  row: {
-    flexDirection: 'row',
+  container: {
     alignItems: 'center',
     gap: 16,
   },
@@ -130,36 +135,43 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   legend: {
-    flex: 1,
-    gap: 7,
+    width: '100%',
+    gap: 8,
   },
   legendRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 10,
+    paddingBottom: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   legendLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flex: 1,
+    minWidth: 0,
   },
   dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    flexShrink: 0,
   },
   legendName: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
+    flexShrink: 1,
   },
-  legendPct: {
-    fontSize: 12,
-    fontWeight: '800',
+  legendAmt: {
+    fontSize: 13,
+    fontWeight: '700',
+    flexShrink: 0,
   },
   emptyText: {
     fontSize: 12,
     fontWeight: '500',
+    textAlign: 'center',
   },
 });

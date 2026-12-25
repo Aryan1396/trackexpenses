@@ -472,58 +472,6 @@ export function HomeScreen({
           </Pressable>
         </Animated.View>
 
-        {/* Quick Actions Row */}
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <Pressable
-            onPress={onAddExpense}
-            style={[
-              styles.quickActionBtn,
-              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-            ]}
-          >
-            <Ionicons name="arrow-up-circle-outline" size={16} color={theme.expense} />
-            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
-              Expense
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={onAddIncome}
-            style={[
-              styles.quickActionBtn,
-              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-            ]}
-          >
-            <Ionicons name="arrow-down-circle-outline" size={16} color={theme.income} />
-            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
-              Income
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={onOpenInvest ?? onOpenPlan}
-            style={[
-              styles.quickActionBtn,
-              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-            ]}
-          >
-            <Ionicons name="trending-up-outline" size={16} color={theme.mainComp} />
-            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
-              Invest
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={onOpenKhata}
-            style={[
-              styles.quickActionBtn,
-              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-            ]}
-          >
-            <Ionicons name="people-outline" size={16} color={theme.mainComp} />
-            <Text style={[styles.quickActionText, { color: theme.textPrimary }]}>
-              Split bill
-            </Text>
-          </Pressable>
-        </View>
-
         {/* Pending Approvals Shortcut */}
         {pendingCount > 0 && (
           <Pressable

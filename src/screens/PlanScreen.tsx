@@ -2,23 +2,28 @@ import React, { useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { RecurringBill, SavingsGoal, Transaction } from '../types';
+import { Category, RecurringBill, SavingsGoal, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatPaise, fromPaise, toPaise } from '../domain/money';
-import { computeFinancialSummary } from '../domain/financialSummary';
+import { computeFinancialSummary, getSpendingContributionPaise } from '../domain/financialSummary';
+import { CategoryDonutChart, DonutSlice } from '../components/CategoryDonutChart';
 import {
   BUDGET_TEMPLATES,
   BudgetTemplateId,
   calculateSafeToSpend,
   clampPaydayDay,
+  formatPlannedItemTitle,
   getSalaryCycleRange,
+  isPlannedSavingTitle,
+  PLANNED_SAVING_PREFIX,
   SalaryPlanConfig,
   validateSalaryPercentages,
 } from '../domain/salaryPlan';
@@ -32,7 +37,9 @@ interface PlanScreenProps {
   goals: SavingsGoal[];
   bills: RecurringBill[];
   transactions: Transaction[];
+  categories?: Category[];
   monthlyBudget?: number;
+  onSaveMonthlyBudget?: (budget: number) => Promise<void>;
   availableCashPaise?: number;
   onSaveSalaryPlan: (input: {
     workspaceId: number;
@@ -68,7 +75,9 @@ export function PlanScreen({
   goals,
   bills,
   transactions,
+  categories = [],
   monthlyBudget = 0,
+  onSaveMonthlyBudget,
   availableCashPaise,
   onSaveSalaryPlan,
   onAddGoal,
@@ -86,7 +95,17 @@ export function PlanScreen({
       ? String(fromPaise(salaryPlan.takeHomePaise))
       : ''
   );
+  const [budgetText, setBudgetText] = useState(
+    monthlyBudget > 0 ? String(monthlyBudget) : ''
+  );
   const [paydayText, setPaydayText] = useState(String(salaryPlan?.paydayDay ?? 1));
+  const [hasFixedExpenses, setHasFixedExpenses] = useState(false);
+  const [setupExpTitle, setSetupExpTitle] = useState('');
+  const [setupExpAmt, setSetupExpAmt] = useState('');
+  const [hasMonthlySavings, setHasMonthlySavings] = useState(false);
+  const [setupSipTitle, setSetupSipTitle] = useState('');
+  const [setupSipAmt, setSetupSipAmt] = useState('');
+  const [billKind, setBillKind] = useState<'expense' | 'saving'>('expense');
   const [templateId, setTemplateId] = useState<BudgetTemplateId>(
     salaryPlan?.templateId ?? '50_30_20'
   );
@@ -149,21 +168,89 @@ export function PlanScreen({
     const savingsPct = parseFloat(savingsPctText) || 0;
     try {
       validateSalaryPercentages(needsPct, wantsPct, savingsPct);
+      const parsedIncome = parseFloat(takeHomeText) || 0;
+      const parsedBudget = parseFloat(budgetText) || 0;
+      if (parsedIncome <= 0 && parsedBudget <= 0) {
+        setPlanError('Enter your monthly income/allowance or monthly expense budget.');
+        return;
+      }
       setPlanError('');
+      if (onSaveMonthlyBudget && parsedBudget >= 0) {
+        await onSaveMonthlyBudget(parsedBudget);
+      }
       await onSaveSalaryPlan({
         workspaceId,
-        takeHomeRupees: parseFloat(takeHomeText) || 0,
+        takeHomeRupees: parsedIncome > 0 ? parsedIncome : parsedBudget,
         paydayDay: clampPaydayDay(parseInt(paydayText, 10) || 1),
         templateId,
         needsPct,
         wantsPct,
         savingsPct,
       });
+      if (hasFixedExpenses && setupExpTitle.trim() && (parseFloat(setupExpAmt) || 0) > 0) {
+        await onAddBill({
+          workspaceId,
+          title: setupExpTitle.trim(),
+          amountRupees: parseFloat(setupExpAmt) || 0,
+          dueDay: 1,
+        });
+        setSetupExpTitle('');
+        setSetupExpAmt('');
+      }
+      if (hasMonthlySavings && setupSipTitle.trim() && (parseFloat(setupSipAmt) || 0) > 0) {
+        await onAddBill({
+          workspaceId,
+          title: `${PLANNED_SAVING_PREFIX}${setupSipTitle.trim()}`,
+          amountRupees: parseFloat(setupSipAmt) || 0,
+          dueDay: 5,
+        });
+        setSetupSipTitle('');
+        setSetupSipAmt('');
+      }
       setSalaryModal(false);
     } catch (err: any) {
       setPlanError(err?.message || 'Percentages must total 100%.');
     }
   };
+
+  const { pieSlices, pieTotal } = useMemo(() => {
+    const cycleTxns = transactions.filter(
+      (t) => t.date >= cycleRange.cycleStart && t.date <= cycleRange.cycleEnd
+    );
+    const catTotals = new Map<number, number>();
+    for (const t of cycleTxns) {
+      const c = getSpendingContributionPaise(t);
+      if (c === 0) continue;
+      catTotals.set(t.categoryId, (catTotals.get(t.categoryId) ?? 0) + c);
+    }
+    const spentSlices: DonutSlice[] = categories
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        emoji: c.emoji,
+        color: c.color,
+        amount: Math.max(0, fromPaise(catTotals.get(c.id) ?? 0)),
+      }))
+      .filter((s) => s.amount > 0)
+      .sort((a, b) => b.amount - a.amount);
+
+    if (spentSlices.length > 0) {
+      const total = spentSlices.reduce((s, x) => s + x.amount, 0);
+      return { pieSlices: spentSlices, pieTotal: total };
+    }
+    if (safeStats.configured) {
+      const planSlices: DonutSlice[] = [
+        { id: 1, name: 'Needs', emoji: '🏠', color: '#5C3A21', amount: fromPaise(safeStats.needsBudgetPaise) },
+        { id: 2, name: 'Wants', emoji: '🛍️', color: '#D97706', amount: fromPaise(safeStats.wantsBudgetPaise) },
+        { id: 3, name: 'Savings', emoji: '💰', color: '#059669', amount: fromPaise(safeStats.savingsTargetPaise) },
+      ].filter((s) => s.amount > 0);
+      return {
+        pieSlices: planSlices,
+        pieTotal: planSlices.reduce((s, x) => s + x.amount, 0),
+      };
+    }
+    return { pieSlices: [] as DonutSlice[], pieTotal: 0 };
+  }, [transactions, categories, cycleRange, safeStats]);
 
   return (
     <View style={styles.container}>
@@ -197,7 +284,7 @@ export function PlanScreen({
             style={[styles.heroPill, { backgroundColor: theme.heroChip }]}
           >
             <Text style={[styles.heroPillText, { color: theme.heroText }]}>
-              {safeStats.configured ? 'Edit Plan' : 'Set Up'}
+              {safeStats.configured ? 'Edit Ratio' : 'Set Up'}
             </Text>
           </Pressable>
         </View>
@@ -246,7 +333,51 @@ export function PlanScreen({
         )}
       </View>
 
-      {/* Upcoming Bills */}
+      {/* Simple Monthly Summary + Where Money Goes Pie Chart */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.bgCard, borderColor: theme.border },
+        ]}
+      >
+        <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+          Where Your Money Goes
+        </Text>
+        <View style={styles.summaryStrip}>
+          <View style={styles.summaryCol}>
+            <Text style={[styles.summaryLbl, { color: theme.textSecondary }]}>BUDGET</Text>
+            <Text style={[styles.summaryVal, { color: theme.textPrimary }]}>
+              {formatPaise(toPaise(monthlyBudget), currency)}
+            </Text>
+          </View>
+          <View style={styles.summaryCol}>
+            <Text style={[styles.summaryLbl, { color: theme.textSecondary }]}>SPENT</Text>
+            <Text style={[styles.summaryVal, { color: theme.expense }]}>
+              {formatPaise(spentThisCyclePaise, currency)}
+            </Text>
+          </View>
+          <View style={styles.summaryCol}>
+            <Text style={[styles.summaryLbl, { color: theme.textSecondary }]}>UNPAID BILLS</Text>
+            <Text style={[styles.summaryVal, { color: '#D97706' }]}>
+              {formatPaise(unpaidBillsPaise, currency)}
+            </Text>
+          </View>
+        </View>
+        {pieSlices.length > 0 ? (
+          <CategoryDonutChart
+            slices={pieSlices}
+            totalSpent={pieTotal}
+            currency={currency}
+            theme={theme}
+          />
+        ) : (
+          <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+            Set your salary plan or log expenses to see your money breakdown chart.
+          </Text>
+        )}
+      </View>
+
+      {/* Monthly Fixed Expenses (Rent, Food, Bills) */}
       <View
         style={[
           styles.card,
@@ -255,58 +386,136 @@ export function PlanScreen({
       >
         <View style={styles.rowBetween}>
           <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
-            Upcoming Bills
+            Monthly Fixed Expenses
           </Text>
-          <Pressable onPress={() => setBillModal(true)}>
-            <Text style={[styles.linkText, { color: theme.mainComp }]}>+ Add Bill</Text>
+          <Pressable
+            onPress={() => {
+              setBillKind('expense');
+              setBillModal(true);
+            }}
+          >
+            <Text style={[styles.linkText, { color: theme.mainComp }]}>+ Add Expense</Text>
           </Pressable>
         </View>
 
-        {bills.length === 0 ? (
+        {bills.filter((b) => !isPlannedSavingTitle(b.title)).length === 0 ? (
           <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-            Add rent, EMI, electricity, or subscriptions to reserve them before payday.
+            Add rent, food/mess, Wi-Fi, or EMIs. Auto-tracked when debited from your account.
           </Text>
         ) : (
-          bills.map((b, idx) => {
-            const paid = b.paidCycleKey === currentCycleKey;
-            return (
-              <View
-                key={b.id}
-                style={[
-                  styles.itemRow,
-                  idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
-                ]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
-                    {b.title}
-                  </Text>
-                  <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-                    Due {b.dueDay}th • {formatPaise(b.amountPaise, currency)}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() => onToggleBillPaid(b.id, currentCycleKey, !paid)}
+          bills
+            .filter((b) => !isPlannedSavingTitle(b.title))
+            .map((b, idx) => {
+              const paid = b.paidCycleKey === currentCycleKey;
+              return (
+                <View
+                  key={b.id}
                   style={[
-                    styles.statusChip,
-                    {
-                      backgroundColor: paid ? `${theme.income}18` : theme.bgSubtle,
-                      borderColor: paid ? theme.income : theme.border,
-                    },
+                    styles.itemRow,
+                    idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
                   ]}
                 >
-                  <Text
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                      {formatPlannedItemTitle(b.title)}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                      Due {b.dueDay}th • {formatPaise(b.amountPaise, currency)} • Auto-tracks on debit
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => onToggleBillPaid(b.id, currentCycleKey, !paid)}
                     style={[
-                      styles.statusChipText,
-                      { color: paid ? theme.income : theme.textPrimary },
+                      styles.statusChip,
+                      {
+                        backgroundColor: paid ? `${theme.income}18` : theme.bgSubtle,
+                        borderColor: paid ? theme.income : theme.border,
+                      },
                     ]}
                   >
-                    {paid ? 'Paid ✓' : 'Mark Paid'}
-                  </Text>
-                </Pressable>
-              </View>
-            );
-          })
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        { color: paid ? theme.income : theme.textPrimary },
+                      ]}
+                    >
+                      {paid ? 'Paid ✓' : 'Mark Paid'}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            })
+        )}
+      </View>
+
+      {/* Monthly Savings & SIPs */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.bgCard, borderColor: theme.border },
+        ]}
+      >
+        <View style={styles.rowBetween}>
+          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+            Monthly Savings & SIPs
+          </Text>
+          <Pressable
+            onPress={() => {
+              setBillKind('saving');
+              setBillModal(true);
+            }}
+          >
+            <Text style={[styles.linkText, { color: theme.income }]}>+ Add SIP / Saving</Text>
+          </Pressable>
+        </View>
+
+        {bills.filter((b) => isPlannedSavingTitle(b.title)).length === 0 ? (
+          <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+            Add monthly SIPs, Emergency Fund, or RD transfers. Auto-tracked when debited.
+          </Text>
+        ) : (
+          bills
+            .filter((b) => isPlannedSavingTitle(b.title))
+            .map((b, idx) => {
+              const paid = b.paidCycleKey === currentCycleKey;
+              return (
+                <View
+                  key={b.id}
+                  style={[
+                    styles.itemRow,
+                    idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                      {formatPlannedItemTitle(b.title)}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                      {b.dueDay}th • {formatPaise(b.amountPaise, currency)} • Auto-tracks on debit
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => onToggleBillPaid(b.id, currentCycleKey, !paid)}
+                    style={[
+                      styles.statusChip,
+                      {
+                        backgroundColor: paid ? `${theme.income}18` : theme.bgSubtle,
+                        borderColor: paid ? theme.income : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        { color: paid ? theme.income : theme.textPrimary },
+                      ]}
+                    >
+                      {paid ? 'Invested ✓' : 'Mark Done'}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            })
         )}
       </View>
 
@@ -381,7 +590,7 @@ export function PlanScreen({
         )}
       </View>
 
-      {/* Salary Modal */}
+      {/* Salary / Plan Setup Modal */}
       <Modal
         visible={salaryModal}
         transparent
@@ -392,70 +601,97 @@ export function PlanScreen({
           <View
             style={[
               styles.modalCard,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
+              { backgroundColor: theme.bgCard, borderColor: theme.border, maxHeight: '88%' },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
-              Salary Plan Setup
-            </Text>
-            <TextInput
-              value={takeHomeText}
-              onChangeText={(t) => setTakeHomeText(sanitizeAmountInput(t))}
-              keyboardType="numeric"
-              placeholder={`Monthly take-home salary (${currency})`}
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-              ]}
-            />
-            <TextInput
-              value={paydayText}
-              onChangeText={(t) => setPaydayText(t.replace(/[^0-9]/g, '').slice(0, 2))}
-              keyboardType="numeric"
-              placeholder="Payday day of month (1-31)"
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-              ]}
-            />
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {(['50_30_20', '60_20_20', 'custom'] as BudgetTemplateId[]).map((id) => {
-                const active = templateId === id;
-                return (
-                  <Pressable
-                    key={id}
-                    onPress={() => {
-                      setPlanError('');
-                      setTemplateId(id);
-                      if (id !== 'custom') {
-                        const tpl = BUDGET_TEMPLATES[id];
-                        setNeedsPctText(String(tpl.needsPct));
-                        setWantsPctText(String(tpl.wantsPct));
-                        setSavingsPctText(String(tpl.savingsPct));
-                      }
-                    }}
-                    style={[
-                      styles.tplChip,
-                      {
-                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                        borderColor: active ? theme.mainComp : theme.border,
-                      },
-                    ]}
-                  >
-                    <Text
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                Easy Plan Setup
+              </Text>
+
+              <Text style={[styles.stepLabel, { color: theme.textSecondary }]}>
+                1. MONTHLY INCOME / ALLOWANCE & BUDGET
+              </Text>
+              <TextInput
+                value={takeHomeText}
+                onChangeText={(t) => setTakeHomeText(sanitizeAmountInput(t))}
+                keyboardType="numeric"
+                placeholder={`Monthly income or pocket money (${currency})`}
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+              <TextInput
+                value={budgetText}
+                onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
+                keyboardType="numeric"
+                placeholder={`Monthly expense budget limit (${currency})`}
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+              <TextInput
+                value={paydayText}
+                onChangeText={(t) => setPaydayText(t.replace(/[^0-9]/g, '').slice(0, 2))}
+                keyboardType="numeric"
+                placeholder="Cycle reset / payday (1-31, optional)"
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+
+              <Text style={[styles.stepLabel, { color: theme.textSecondary }]}>
+                2. CHOOSE OR CUSTOMIZE RATIO
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(['50_30_20', '60_20_20', 'custom'] as BudgetTemplateId[]).map((id) => {
+                  const active = templateId === id;
+                  return (
+                    <Pressable
+                      key={id}
+                      onPress={() => {
+                        setPlanError('');
+                        setTemplateId(id);
+                        if (id !== 'custom') {
+                          const tpl = BUDGET_TEMPLATES[id];
+                          setNeedsPctText(String(tpl.needsPct));
+                          setWantsPctText(String(tpl.wantsPct));
+                          setSavingsPctText(String(tpl.savingsPct));
+                        }
+                      }}
                       style={[
-                        styles.tplText,
-                        { color: active ? theme.mainCompText : theme.textPrimary },
+                        styles.tplChip,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
                       ]}
                     >
-                      {BUDGET_TEMPLATES[id].label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+                      <Text
+                        style={[
+                          styles.tplText,
+                          { color: active ? theme.mainCompText : theme.textPrimary },
+                        ]}
+                      >
+                        {BUDGET_TEMPLATES[id].label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={[styles.efBanner, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+                <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                  • <Text style={{ fontFamily: FONTS.bold, color: theme.textPrimary }}>Needs ({needsPctText || 0}%):</Text> Rent/EMI, groceries, bills, health, commute.{'\n'}
+                  • <Text style={{ fontFamily: FONTS.bold, color: theme.textPrimary }}>Wants ({wantsPctText || 0}%):</Text> Dining out, OTT, shopping, hobbies, travel.{'\n'}
+                  • <Text style={{ fontFamily: FONTS.bold, color: theme.income }}>Savings & Emergency ({savingsPctText || 0}%):</Text> 3–6 mo emergency fund, SIPs/MF, PPF/NPS.
+                </Text>
+              </View>
             {templateId === 'custom' && (
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <TextInput
@@ -502,6 +738,94 @@ export function PlanScreen({
                 />
               </View>
             )}
+              <Text style={[styles.stepLabel, { color: theme.textSecondary }]}>
+                3. ADD MONTHLY EXPENSE OR SAVING?
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(
+                  [
+                    { key: 'none', label: 'None' },
+                    { key: 'expense', label: 'Fixed Expense' },
+                    { key: 'saving', label: 'Saving / SIP' },
+                  ] as const
+                ).map((opt) => {
+                  const active =
+                    (opt.key === 'none' && !hasFixedExpenses && !hasMonthlySavings) ||
+                    (opt.key === 'expense' && hasFixedExpenses) ||
+                    (opt.key === 'saving' && hasMonthlySavings);
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      onPress={() => {
+                        setHasFixedExpenses(opt.key === 'expense');
+                        setHasMonthlySavings(opt.key === 'saving');
+                      }}
+                      style={[
+                        styles.tplChip,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.tplText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {hasFixedExpenses && (
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    value={setupExpTitle}
+                    onChangeText={setSetupExpTitle}
+                    placeholder="e.g. Rent"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.input,
+                      { flex: 1.4, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                    ]}
+                  />
+                  <TextInput
+                    value={setupExpAmt}
+                    onChangeText={(t) => setSetupExpAmt(sanitizeAmountInput(t))}
+                    keyboardType="numeric"
+                    placeholder={`${currency} Amount`}
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.input,
+                      { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                    ]}
+                  />
+                </View>
+              )}
+              {hasMonthlySavings && (
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    value={setupSipTitle}
+                    onChangeText={setSetupSipTitle}
+                    placeholder="e.g. Mutual Fund SIP"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.input,
+                      { flex: 1.4, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                    ]}
+                  />
+                  <TextInput
+                    value={setupSipAmt}
+                    onChangeText={(t) => setSetupSipAmt(sanitizeAmountInput(t))}
+                    keyboardType="numeric"
+                    placeholder={`${currency} Amount`}
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.input,
+                      { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                    ]}
+                  />
+                </View>
+              )}
+
             {planError ? (
               <Text style={[styles.itemSub, { color: theme.expense }]}>{planError}</Text>
             ) : null}
@@ -519,6 +843,7 @@ export function PlanScreen({
                 <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Save Plan</Text>
               </Pressable>
             </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -538,12 +863,12 @@ export function PlanScreen({
             ]}
           >
             <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
-              Add Recurring Bill
+              {billKind === 'saving' ? 'Add Monthly SIP / Saving' : 'Add Monthly Fixed Expense'}
             </Text>
             <TextInput
               value={billTitle}
               onChangeText={setBillTitle}
-              placeholder="Title (e.g. Rent, Electricity)"
+              placeholder={billKind === 'saving' ? 'Name (e.g. Nifty 50 SIP, Emergency Fund)' : 'Name (e.g. Rent, Food, Wi-Fi)'}
               placeholderTextColor={theme.textSecondary}
               style={[
                 styles.input,
@@ -585,7 +910,7 @@ export function PlanScreen({
                   if (!billTitle.trim() || amt <= 0) return;
                   await onAddBill({
                     workspaceId,
-                    title: billTitle.trim(),
+                    title: billKind === 'saving' ? `${PLANNED_SAVING_PREFIX}${billTitle.trim()}` : billTitle.trim(),
                     amountRupees: amt,
                     dueDay: parseInt(billDay, 10) || 1,
                   });
@@ -773,6 +1098,14 @@ const styles = StyleSheet.create({
   heroPillText: { fontSize: 12, fontFamily: FONTS.bold },
   heroAmount: { fontSize: 32, fontFamily: FONTS.extraBold },
   heroSubline: { fontSize: 13, fontFamily: FONTS.medium },
+  summaryStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+  },
+  summaryCol: { gap: 2 },
+  summaryLbl: { fontSize: 10, fontFamily: FONTS.extraBold, letterSpacing: 0.6 },
+  summaryVal: { fontSize: 14, fontFamily: FONTS.extraBold },
   allocGrid: {
     flexDirection: 'row',
     gap: 8,
@@ -853,4 +1186,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalBtnText: { fontSize: 13, fontFamily: FONTS.bold },
+  stepLabel: { fontSize: 11, fontFamily: FONTS.extraBold, letterSpacing: 0.7, marginTop: 2 },
+  guideRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  guideAmt: { fontSize: 14, fontFamily: FONTS.extraBold, flexShrink: 0 },
+  efBanner: { borderRadius: 12, borderWidth: 1, padding: 10 },
 });
