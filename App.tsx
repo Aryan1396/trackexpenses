@@ -59,6 +59,7 @@ import {
   getWorkspaces,
   initDatabase,
   recordSplitExpense,
+  restoreDismissedPendingTransaction,
   saveMerchantRule,
   saveSalaryPlan,
   sellInvestmentUnits,
@@ -804,6 +805,7 @@ function TackerAppContent() {
                 allTransactions={allTransactions}
                 activeWorkspaceId={settings.activeWorkspaceId ?? 1}
                 pendingTransactions={pendingTransactions}
+                khataPeople={khataPeople}
                 onApprovePending={async (pendingId, categoryId, remark, options) => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                   await approvePendingTransaction(pendingId, categoryId, remark, options);
@@ -816,14 +818,7 @@ function TackerAppContent() {
                   autoBackupIfSignedIn();
                 }}
                 onRestorePending={async (item) => {
-                  await addPendingTransaction({
-                    amount: item.amount,
-                    paymentMode: item.paymentMode,
-                    note: item.note,
-                    merchantHint: item.merchantHint,
-                    date: item.date,
-                    createdAt: item.createdAt,
-                  });
+                  await restoreDismissedPendingTransaction(item.id);
                   await refreshData();
                 }}
               />

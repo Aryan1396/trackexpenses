@@ -26,8 +26,9 @@ import {
   Transaction,
   Workspace,
 } from '../types';
-import { fromPaise, parseStrictUnits, toPaise } from '../domain/money';
+import { fromPaise, parseStrictRupeesToPaise, parseStrictUnits, toPaise } from '../domain/money';
 import { buildJournalPostings, EntryKind } from '../domain/accounting';
+import { PaymentDirection, validateClassification } from '../domain/classification';
 import { calculateLotDisposal } from '../domain/investments';
 import { BudgetTemplateId, clampPaydayDay, SalaryPlanConfig, validateSalaryPercentages } from '../domain/salaryPlan';
 import { calculateSplitBreakdown, SplitMethod } from '../domain/splitting';
@@ -39,6 +40,7 @@ let dbInstance: SQLite.SQLiteDatabase | null = null;
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (!dbInstance) {
     dbInstance = await SQLite.openDatabaseAsync('tacker_offline.db');
+    await dbInstance.execAsync('PRAGMA foreign_keys = ON;');
   }
   return dbInstance;
 }
@@ -354,12 +356,17 @@ export async function initDatabase(): Promise<void> {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       workspace_id INTEGER NOT NULL,
       repayment_id INTEGER NOT NULL,
-      split_expense_id INTEGER NOT NULL,
+      split_expense_id INTEGER,
+      khata_entry_id INTEGER,
       person_id INTEGER NOT NULL,
       allocated_amount_paise INTEGER NOT NULL,
       created_at TEXT NOT NULL
     );
   `);
+
+  try {
+    await db.execAsync('ALTER TABLE repayment_allocations ADD COLUMN khata_entry_id INTEGER;');
+  } catch {}
 
   try {
     await db.execAsync('ALTER TABLE pending_transactions ADD COLUMN amount_paise INTEGER;');
@@ -375,6 +382,9 @@ export async function initDatabase(): Promise<void> {
   } catch {}
   try {
     await db.execAsync("ALTER TABLE pending_transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';");
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE pending_transactions ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';");
   } catch {}
 
   try {
@@ -1399,7 +1409,7 @@ export async function getPendingTransactions(): Promise<PendingTransaction[]> {
     merchant_hint: string;
     date: string;
     created_at: string;
-  }>('SELECT * FROM pending_transactions ORDER BY id DESC');
+  }>("SELECT * FROM pending_transactions WHERE COALESCE(status, 'pending') = 'pending' ORDER BY id DESC");
 
   return rows.map((r) => ({
     id: r.id,
@@ -1439,7 +1449,7 @@ export async function addPendingTransaction(input: {
   const dateStr = input.date || formatDate(new Date());
   assertValidCalendarDate(dateStr);
   await db.runAsync(
-    'INSERT INTO pending_transactions (amount, amount_paise, direction, account_id, reference_id, source, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    "INSERT INTO pending_transactions (amount, amount_paise, direction, account_id, reference_id, source, status, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
     [
       cleanAmount,
       amountPaise,
@@ -1462,10 +1472,13 @@ export async function approvePendingTransaction(
   customNote?: string,
   options?: {
     workspaceId?: number;
+    direction?: PaymentDirection;
     entryKind?: EntryKind;
     accountId?: number | null;
     toAccountId?: number | null;
     refundOfTransactionId?: number | null;
+    personId?: number | null;
+    targetObligationId?: number | null;
     rememberRule?: boolean;
   }
 ): Promise<void> {
@@ -1478,17 +1491,18 @@ export async function approvePendingTransaction(
       id: number;
       amount: number;
       amount_paise?: number | null;
-      direction?: 'credit' | 'debit' | 'unknown';
+      direction?: PaymentDirection;
       account_id?: number | null;
+      status?: string;
       payment_mode: PaymentMode;
       note: string;
       date: string;
       created_at: string;
     }>(
-      'SELECT id, amount, amount_paise, direction, account_id, payment_mode, note, date, created_at FROM pending_transactions WHERE id = ?',
+      "SELECT id, amount, amount_paise, direction, account_id, COALESCE(status, 'pending') as status, payment_mode, note, date, created_at FROM pending_transactions WHERE id = ?",
       [pendingId]
     );
-    if (!row) return;
+    if (!row || row.status !== 'pending') return;
 
     originalNote = row.note ?? '';
     const finalNote = (customNote ?? row.note ?? '').trim() || 'Auto-logged';
@@ -1497,8 +1511,11 @@ export async function approvePendingTransaction(
     const createdAt = row.created_at || new Date().toISOString();
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = options?.workspaceId ?? defaults.workspaceId;
+    const effectiveDirection: PaymentDirection = options?.direction ?? row.direction ?? 'unknown';
     const entryKind: EntryKind =
-      options?.entryKind ?? (row.direction === 'credit' ? 'income' : 'expense');
+      options?.entryKind ?? (effectiveDirection === 'credit' ? 'income' : 'expense');
+
+    validateClassification(effectiveDirection, entryKind);
     if (entryKind === 'self_transfer') {
       if (!options?.accountId || !options?.toAccountId) {
         throw new Error('Select both source and destination accounts for a self-transfer.');
@@ -1535,7 +1552,7 @@ export async function approvePendingTransaction(
         );
       }
       await recalculateAllAccountBalances(db);
-      await db.runAsync('DELETE FROM pending_transactions WHERE id = ?', [pendingId]);
+      await db.runAsync("UPDATE pending_transactions SET status = 'approved' WHERE id = ?", [pendingId]);
       await db.runAsync(
         'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         [
@@ -1557,7 +1574,72 @@ export async function approvePendingTransaction(
     }
 
     const uiType: EntryType = entryKind === 'income' || entryKind === 'refund' ? 'income' : 'expense';
-    const accountId = await resolveDefaultAccountId(db, workspaceId, row.payment_mode, options?.accountId);
+    const accountHint = options?.accountId !== undefined ? options.accountId : row.account_id;
+    let accountId: number;
+    if (accountHint != null) {
+      const explicitAcc = await db.getFirstAsync<{ id: number }>(
+        'SELECT id FROM accounts WHERE id = ? AND workspace_id = ? AND is_archived = 0',
+        [accountHint, workspaceId]
+      );
+      if (!explicitAcc) {
+        throw new Error('Selected payment account is invalid, archived, or belongs to another workspace.');
+      }
+      accountId = explicitAcc.id;
+    } else {
+      accountId = await resolveDefaultAccountId(db, workspaceId, row.payment_mode, null);
+    }
+
+    if (entryKind === 'loan_repayment_received') {
+      if (!options?.personId) {
+        throw new Error('Select which friend made this repayment.');
+      }
+      const ownedPerson = await db.getFirstAsync<{ id: number; net_balance_paise: number }>(
+        'SELECT id, net_balance_paise FROM khata_people WHERE id = ? AND workspace_id = ?',
+        [options.personId, workspaceId]
+      );
+      if (!ownedPerson || ownedPerson.net_balance_paise <= 0) {
+        throw new Error('Selected friend does not have an open receivable balance.');
+      }
+      if (amountPaise > ownedPerson.net_balance_paise) {
+        throw new Error('Repayment exceeds friend outstanding balance.');
+      }
+      const openObs = await getOpenObligationsForPersonTx(db, options.personId, workspaceId, row.date);
+      if (openObs.length > 1 && !options.targetObligationId) {
+        throw new Error('Multiple open obligations exist for this friend; select which obligation to settle.');
+      }
+      const targetOb = options.targetObligationId
+        ? openObs.find((o) => o.khataEntryId === options.targetObligationId)
+        : openObs[0];
+      const khataRes = await db.runAsync(
+        "INSERT INTO khata_entries (workspace_id, person_id, direction, amount_paise, payment_mode, note, date, created_at) VALUES (?, ?, 'you_received', ?, ?, ?, ?, ?)",
+        [workspaceId, options.personId, amountPaise, row.payment_mode, finalNote, row.date, createdAt]
+      );
+      if (targetOb) {
+        await db.runAsync(
+          'INSERT INTO repayment_allocations (workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [workspaceId, khataRes.lastInsertRowId, targetOb.splitExpenseId ?? null, targetOb.khataEntryId, options.personId, Math.min(amountPaise, targetOb.outstandingAmountPaise), createdAt]
+        );
+      }
+      await db.runAsync(
+        'UPDATE khata_people SET net_balance_paise = net_balance_paise - ? WHERE id = ?',
+        [amountPaise, options.personId]
+      );
+      const postings = buildJournalPostings({ kind: 'loan_repayment_received', amountPaise, accountId });
+      const ledgerRes = await db.runAsync(
+        "INSERT INTO ledger_entries (workspace_id, entry_kind, total_paise, party_id, note, date, created_at) VALUES (?, 'loan_repayment_received', ?, ?, ?, ?, ?)",
+        [workspaceId, amountPaise, options.personId, finalNote, row.date, createdAt]
+      );
+      for (const line of postings) {
+        await db.runAsync(
+          'INSERT INTO ledger_postings (entry_id, account_id, ledger_bucket, delta_paise, created_at) VALUES (?, ?, ?, ?, ?)',
+          [ledgerRes.lastInsertRowId, line.accountId, line.bucket, line.deltaPaise, createdAt]
+        );
+      }
+      await recalculateAllAccountBalances(db);
+      await db.runAsync("UPDATE pending_transactions SET status = 'approved' WHERE id = ?", [pendingId]);
+      approved = true;
+      return;
+    }
 
     let refundOfId: number | null = null;
     if (entryKind === 'refund') {
@@ -1598,7 +1680,7 @@ export async function approvePendingTransaction(
       createdAt,
     });
     await recalculateAllAccountBalances(db);
-    await db.runAsync('DELETE FROM pending_transactions WHERE id = ?', [pendingId]);
+    await db.runAsync("UPDATE pending_transactions SET status = 'approved' WHERE id = ?", [pendingId]);
     approved = true;
   });
 
@@ -1609,7 +1691,18 @@ export async function approvePendingTransaction(
 
 export async function dismissPendingTransaction(pendingId: number): Promise<void> {
   const db = await getDb();
-  await db.runAsync('DELETE FROM pending_transactions WHERE id = ?', [pendingId]);
+  await db.runAsync(
+    "UPDATE pending_transactions SET status = 'dismissed' WHERE id = ? AND COALESCE(status, 'pending') = 'pending'",
+    [pendingId]
+  );
+}
+
+export async function restoreDismissedPendingTransaction(pendingId: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    "UPDATE pending_transactions SET status = 'pending' WHERE id = ? AND status = 'dismissed'",
+    [pendingId]
+  );
 }
 
 export interface TrackerBackupPayload {
@@ -1641,6 +1734,7 @@ export interface TrackerBackupPayload {
   investmentLots?: Array<Record<string, any>>;
   investmentDisposals?: Array<Record<string, any>>;
   brokerCashEvents?: Array<Record<string, any>>;
+  repaymentAllocations?: Array<Record<string, any>>;
 }
 
 export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
@@ -1672,6 +1766,7 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     investmentLots,
     investmentDisposals,
     brokerCashEvents,
+    repaymentAllocations,
   ] = await Promise.all([
     getSettings(),
     getCategories(),
@@ -1699,10 +1794,11 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     db.getAllAsync<any>('SELECT * FROM investment_lots ORDER BY id ASC'),
     db.getAllAsync<any>('SELECT * FROM investment_disposals ORDER BY id ASC'),
     db.getAllAsync<any>('SELECT * FROM broker_cash_events ORDER BY id ASC'),
+    db.getAllAsync<any>('SELECT * FROM repayment_allocations ORDER BY id ASC'),
   ]);
 
   return {
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     settings,
     categories,
@@ -1741,6 +1837,7 @@ export async function exportBackupSnapshot(): Promise<TrackerBackupPayload> {
     investmentLots,
     investmentDisposals,
     brokerCashEvents,
+    repaymentAllocations,
   };
 }
 
@@ -1762,6 +1859,7 @@ export async function restoreBackupSnapshot(
     await db.runAsync('DELETE FROM salary_plans');
     await db.runAsync('DELETE FROM savings_goals');
     await db.runAsync('DELETE FROM recurring_bills');
+    await db.runAsync('DELETE FROM repayment_allocations');
     await db.runAsync('DELETE FROM khata_entries');
     await db.runAsync('DELETE FROM khata_people');
     await db.runAsync('DELETE FROM split_expenses');
@@ -1999,6 +2097,46 @@ export async function restoreBackupSnapshot(
         'INSERT INTO broker_cash_events (id, workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [bce.id, bce.workspace_id, bce.broker ?? 'Groww', bce.direction, bce.amount_paise, bce.account_id ?? null, bce.note ?? '', bce.date, bce.created_at]
       );
+    }
+    for (const ra of payload.repaymentAllocations ?? []) {
+      const hasRepayment = await db.getFirstAsync<{ id: number }>(
+        'SELECT id FROM khata_entries WHERE id = ?',
+        [ra.repayment_id]
+      );
+      const hasSplit =
+        ra.split_expense_id == null
+          ? true
+          : Boolean(
+              await db.getFirstAsync<{ id: number }>(
+                'SELECT id FROM split_expenses WHERE id = ?',
+                [ra.split_expense_id]
+              )
+            );
+      const hasPerson = await db.getFirstAsync<{ id: number }>(
+        'SELECT id FROM khata_people WHERE id = ?',
+        [ra.person_id]
+      );
+      if (!hasRepayment || !hasSplit || !hasPerson || (ra.allocated_amount_paise ?? 0) <= 0) {
+        throw new Error('Backup contains invalid or orphaned repayment allocation records.');
+      }
+      await db.runAsync(
+        'INSERT INTO repayment_allocations (id, workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          ra.id,
+          ra.workspace_id,
+          ra.repayment_id,
+          ra.split_expense_id ?? null,
+          ra.khata_entry_id ?? null,
+          ra.person_id,
+          ra.allocated_amount_paise,
+          ra.created_at,
+        ]
+      );
+    }
+
+    const fkErrors = await db.getAllAsync<any>('PRAGMA foreign_key_check');
+    if (fkErrors.length > 0) {
+      throw new Error('Backup failed foreign key integrity check.');
     }
 
     await recalculateAllAccountBalances(db);
@@ -2586,24 +2724,95 @@ export async function getKhataEntries(personId: number): Promise<KhataEntry[]> {
   }));
 }
 
+export interface OpenObligation {
+  khataEntryId: number;
+  splitExpenseId: number | null;
+  type: 'loan' | 'split';
+  note: string;
+  date: string;
+  originalAmountPaise: number;
+  outstandingAmountPaise: number;
+}
+
+async function getOpenObligationsForPersonTx(
+  db: SQLite.SQLiteDatabase,
+  personId: number,
+  workspaceId: number,
+  asOfDate: string
+): Promise<OpenObligation[]> {
+  const rows = await db.getAllAsync<{
+    id: number;
+    split_expense_id: number | null;
+    note: string;
+    date: string;
+    amount_paise: number;
+  }>(
+    "SELECT id, split_expense_id, note, date, amount_paise FROM khata_entries WHERE workspace_id = ? AND person_id = ? AND direction = 'you_gave' AND date <= ? ORDER BY date ASC, id ASC",
+    [workspaceId, personId, asOfDate]
+  );
+
+  const result: OpenObligation[] = [];
+  for (const r of rows) {
+    let allocated = 0;
+    if (r.split_expense_id) {
+      const allocRow = await db.getFirstAsync<{ total: number | null }>(
+        'SELECT COALESCE(SUM(allocated_amount_paise), 0) as total FROM repayment_allocations WHERE split_expense_id = ? AND person_id = ?',
+        [r.split_expense_id, personId]
+      );
+      allocated = allocRow?.total ?? 0;
+    } else {
+      const allocRow = await db.getFirstAsync<{ total: number | null }>(
+        'SELECT COALESCE(SUM(allocated_amount_paise), 0) as total FROM repayment_allocations WHERE khata_entry_id = ? AND person_id = ?',
+        [r.id, personId]
+      );
+      allocated = allocRow?.total ?? 0;
+    }
+    const outstanding = Math.max(0, r.amount_paise - allocated);
+    if (outstanding > 0) {
+      result.push({
+        khataEntryId: r.id,
+        splitExpenseId: r.split_expense_id,
+        type: r.split_expense_id ? 'split' : 'loan',
+        note: r.note,
+        date: r.date,
+        originalAmountPaise: r.amount_paise,
+        outstandingAmountPaise: outstanding,
+      });
+    }
+  }
+  return result;
+}
+
+export async function getOpenObligationsForPerson(
+  personId: number,
+  workspaceId: number,
+  asOfDate = formatDate(new Date())
+): Promise<OpenObligation[]> {
+  const db = await getDb();
+  return getOpenObligationsForPersonTx(db, personId, workspaceId, asOfDate);
+}
+
 export async function addKhataEntry(input: {
   workspaceId: number;
   personId: number;
   direction: KhataDirection;
-  amountRupees: number;
+  amountRupees: number | string;
   paymentMode?: PaymentMode;
   accountId?: number | null;
   note?: string;
   date?: string;
   allowExcess?: boolean;
+  targetObligationId?: number | null;
+  allocations?: Array<{ khataEntryId: number; amountPaise: number }>;
 }): Promise<void> {
-  const amountPaise = toPaise(input.amountRupees);
-  if (amountPaise <= 0) {
-    throw new Error('Amount must be greater than 0.');
+  const amountPaise = parseStrictRupeesToPaise(input.amountRupees, 'Amount');
+  if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+    throw new Error('Enter a valid amount greater than 0 up to two decimal places.');
   }
   const db = await getDb();
   const now = new Date().toISOString();
   const dateStr = input.date || formatDate(new Date());
+  assertValidCalendarDate(dateStr);
   const mode: PaymentMode = input.paymentMode || 'UPI';
   const note = (input.note ?? '').trim();
 
@@ -2616,6 +2825,12 @@ export async function addKhataEntry(input: {
       throw new Error('Khata person must belong to the active workspace.');
     }
 
+    let resolvedAllocations: Array<{
+      khataEntryId: number;
+      splitExpenseId: number | null;
+      amountPaise: number;
+    }> = [];
+
     if (input.direction === 'you_received') {
       if (ownedPerson.net_balance_paise <= 0) {
         throw new Error('This person does not owe you anything to repay.');
@@ -2624,6 +2839,67 @@ export async function addKhataEntry(input: {
         throw new Error(
           `Repayment exceeds what they owe you (${fromPaise(ownedPerson.net_balance_paise).toFixed(2)}).`
         );
+      }
+
+      const openObligations = await getOpenObligationsForPersonTx(
+        db,
+        input.personId,
+        input.workspaceId,
+        dateStr
+      );
+
+      if (Array.isArray(input.allocations) && input.allocations.length > 0) {
+        let sum = 0;
+        for (const a of input.allocations) {
+          const ob = openObligations.find((o) => o.khataEntryId === a.khataEntryId);
+          if (!ob) {
+            throw new Error('Selected obligation is not open on or before this repayment date.');
+          }
+          if (a.amountPaise <= 0 || a.amountPaise > ob.outstandingAmountPaise) {
+            throw new Error('Allocated amount exceeds obligation outstanding balance.');
+          }
+          sum += a.amountPaise;
+          resolvedAllocations.push({
+            khataEntryId: ob.khataEntryId,
+            splitExpenseId: ob.splitExpenseId,
+            amountPaise: a.amountPaise,
+          });
+        }
+        if (sum > amountPaise) {
+          throw new Error('Allocated total cannot exceed repayment amount.');
+        }
+      } else if (typeof input.targetObligationId === 'number') {
+        const ob = openObligations.find((o) => o.khataEntryId === input.targetObligationId);
+        if (!ob) {
+          throw new Error('Selected obligation is not eligible on or before this repayment date.');
+        }
+        if (amountPaise > ob.outstandingAmountPaise && !input.allowExcess) {
+          throw new Error('Repayment exceeds selected obligation balance.');
+        }
+        resolvedAllocations.push({
+          khataEntryId: ob.khataEntryId,
+          splitExpenseId: ob.splitExpenseId,
+          amountPaise: Math.min(amountPaise, ob.outstandingAmountPaise),
+        });
+      } else {
+        if (openObligations.length > 1) {
+          throw new Error(
+            'Multiple open obligations exist for this person. Select which obligation to apply this repayment to.'
+          );
+        }
+        if (openObligations.length === 1) {
+          const ob = openObligations[0];
+          if (amountPaise > ob.outstandingAmountPaise && !input.allowExcess) {
+            throw new Error(
+              `Repayment exceeds eligible obligation balance (${fromPaise(ob.outstandingAmountPaise).toFixed(2)}).`
+            );
+          }
+          resolvedAllocations.push({
+            khataEntryId: ob.khataEntryId,
+            splitExpenseId: ob.splitExpenseId,
+            amountPaise: Math.min(amountPaise, ob.outstandingAmountPaise),
+          });
+        }
       }
     } else if (input.direction === 'you_repaid') {
       if (ownedPerson.net_balance_paise >= 0) {
@@ -2642,31 +2918,19 @@ export async function addKhataEntry(input: {
       [input.workspaceId, input.personId, input.direction, amountPaise, mode, note, dateStr, now]
     );
 
-    if (input.direction === 'you_received') {
-      const openSplits = await db.getAllAsync<{
-        id: number;
-        split_expense_id: number;
-        amount_paise: number;
-      }>(
-        "SELECT id, split_expense_id, amount_paise FROM khata_entries WHERE workspace_id = ? AND person_id = ? AND direction = 'you_gave' AND split_expense_id IS NOT NULL ORDER BY date ASC, id ASC",
-        [input.workspaceId, input.personId]
+    for (const alloc of resolvedAllocations) {
+      await db.runAsync(
+        'INSERT INTO repayment_allocations (workspace_id, repayment_id, split_expense_id, khata_entry_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [
+          input.workspaceId,
+          entryRes.lastInsertRowId,
+          alloc.splitExpenseId ?? null,
+          alloc.khataEntryId,
+          input.personId,
+          alloc.amountPaise,
+          now,
+        ]
       );
-      let remainingToAllocate = amountPaise;
-      for (const sp of openSplits) {
-        if (remainingToAllocate <= 0) break;
-        const alreadyRow = await db.getFirstAsync<{ total: number | null }>(
-          'SELECT COALESCE(SUM(allocated_amount_paise), 0) as total FROM repayment_allocations WHERE split_expense_id = ? AND person_id = ?',
-          [sp.split_expense_id, input.personId]
-        );
-        const openForSplit = Math.max(0, sp.amount_paise - (alreadyRow?.total ?? 0));
-        if (openForSplit <= 0) continue;
-        const alloc = Math.min(openForSplit, remainingToAllocate);
-        await db.runAsync(
-          'INSERT INTO repayment_allocations (workspace_id, repayment_id, split_expense_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-          [input.workspaceId, entryRes.lastInsertRowId, sp.split_expense_id, input.personId, alloc, now]
-        );
-        remainingToAllocate -= alloc;
-      }
     }
 
     const deltaPaise = khataDirectionToDeltaPaise(input.direction, amountPaise);

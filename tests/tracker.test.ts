@@ -41,6 +41,10 @@ import {
   summarizePortfolio,
 } from '../src/domain/investments.ts';
 import { computeFinancialSummary } from '../src/domain/financialSummary.ts';
+import {
+  getAvailableKindsForDirection,
+  validateClassification,
+} from '../src/domain/classification.ts';
 import { buildPaymentReminderMessage } from '../src/domain/reminders.ts';
 import {
   buildOutstandingPartiesCsv,
@@ -955,4 +959,21 @@ test('Regression: Strict rupee/unit parsing, unassigned handle reservation, and 
     now: new Date(2026, 11, 10),
   });
   assert.equal(cashWithBill.safeToSpendPaise, 200000);
+});
+
+test('Regression: Classification policy blocks incompatible direction/kind combinations', () => {
+  assert.throws(() => validateClassification('debit', 'refund'));
+  assert.throws(() => validateClassification('debit', 'income'));
+  assert.throws(() => validateClassification('credit', 'expense'));
+  assert.throws(() => validateClassification('unknown', 'expense'));
+
+  assert.doesNotThrow(() => validateClassification('credit', 'refund'));
+  assert.doesNotThrow(() => validateClassification('credit', 'loan_repayment_received'));
+  assert.doesNotThrow(() => validateClassification('debit', 'expense'));
+
+  const debitOpts = getAvailableKindsForDirection('debit').map((o) => o.id);
+  const creditOpts = getAvailableKindsForDirection('credit').map((o) => o.id);
+  assert.equal(debitOpts.includes('refund'), false);
+  assert.equal(creditOpts.includes('refund'), true);
+  assert.equal(creditOpts.includes('loan_repayment_received'), true);
 });
