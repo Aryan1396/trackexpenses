@@ -150,8 +150,15 @@ export function PendingScreen({
               >
                 <View style={styles.topRow}>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.amount, { color: theme.expense }]}>
+                    <Text
+                      style={[
+                        styles.amount,
+                        { color: p.direction === 'credit' ? theme.income : theme.expense },
+                      ]}
+                    >
+                      {p.direction === 'credit' ? '+' : ''}
                       {formatCurrency(p.amount, currency)}
+                      {p.direction === 'credit' ? ' received' : ''}
                     </Text>
                     <Text
                       style={[styles.meta, { color: theme.textSecondary }]}
@@ -211,13 +218,21 @@ export function PendingScreen({
                 {/* Entry Kind + Workspace + Explicit Rule Opt-in */}
                 <View style={styles.optionRow}>
                   {(
-                    [
-                      { id: 'expense', label: 'Expense' },
-                      { id: 'refund', label: 'Refund' },
-                      { id: 'self_transfer', label: 'Transfer' },
-                    ] as Array<{ id: EntryKind; label: string }>
+                    (p.direction === 'credit'
+                      ? [
+                          { id: 'income', label: 'Income' },
+                          { id: 'refund', label: 'Refund' },
+                          { id: 'self_transfer', label: 'Own transfer' },
+                        ]
+                      : [
+                          { id: 'expense', label: 'Expense' },
+                          { id: 'refund', label: 'Refund' },
+                          { id: 'self_transfer', label: 'Transfer' },
+                        ]) as Array<{ id: EntryKind; label: string }>
                   ).map((k) => {
-                    const selectedKind = kinds[p.id] ?? 'expense';
+                    const defaultKind: EntryKind =
+                      p.direction === 'credit' ? 'income' : 'expense';
+                    const selectedKind = kinds[p.id] ?? defaultKind;
                     const active = selectedKind === k.id;
                     return (
                       <Pressable
@@ -671,7 +686,8 @@ export function PendingScreen({
                         <Pressable
                           key={c.id}
                           onPress={async () => {
-                            const selectedKind = kinds[p.id] ?? 'expense';
+                            const selectedKind =
+                              kinds[p.id] ?? (p.direction === 'credit' ? 'income' : 'expense');
                             if (selectedKind === 'refund' && !refundOriginMap[p.id]) {
                               setErrorMap((prev) => ({
                                 ...prev,

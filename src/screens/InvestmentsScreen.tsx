@@ -17,9 +17,13 @@ import {
 } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
-import { formatPaise } from '../domain/money';
+import {
+  formatPaise,
+  fromPaise,
+  parseStrictRupeesToPaise,
+  parseStrictUnits,
+} from '../domain/money';
 import { summarizePortfolio } from '../domain/investments';
-import { sanitizeAmountInput } from '../utils/format';
 
 interface InvestmentsScreenProps {
   theme: ThemePalette;
@@ -72,7 +76,7 @@ interface InvestmentsScreenProps {
   onBack: () => void;
 }
 
-const BROKERS = ['Groww', 'Zerodha', 'Upstox', 'Angel One'];
+const DEFAULT_BROKERS = ['Groww', 'Zerodha', 'Upstox', 'Angel One'];
 
 export function InvestmentsScreen({
   theme,
@@ -123,6 +127,14 @@ export function InvestmentsScreen({
     }
     return Array.from(map.values());
   }, [activeLots]);
+
+  const brokerOptions = useMemo(() => {
+    const set = new Set<string>(DEFAULT_BROKERS);
+    for (const m of mandates) if (m.broker) set.add(m.broker);
+    for (const l of lots) if (l.broker) set.add(l.broker);
+    for (const b of Object.keys(brokerCashByBroker)) if (b) set.add(b);
+    return Array.from(set);
+  }, [mandates, lots, brokerCashByBroker]);
 
   const [ipoModal, setIpoModal] = useState(false);
   const [ipoSymbol, setIpoSymbol] = useState('');
@@ -450,12 +462,13 @@ export function InvestmentsScreen({
               <Pressable
                 onPress={async () => {
                   try {
+                    const blockedPaise = parseStrictRupeesToPaise(ipoAmount, 'Blocked amount');
                     await onApplyIpo({
                       workspaceId,
                       symbol: ipoSymbol,
                       broker: ipoBroker,
                       accountId: ipoAccountId,
-                      blockedRupees: parseFloat(ipoAmount) || 0,
+                      blockedRupees: fromPaise(blockedPaise),
                     });
                     setIpoModal(false);
                   } catch (e: any) {
@@ -525,11 +538,13 @@ export function InvestmentsScreen({
                 onPress={async () => {
                   if (!allotMandate) return;
                   try {
+                    const allottedPaise = parseStrictRupeesToPaise(allotAmount, 'Allotted amount');
+                    const units = parseStrictUnits(allotUnits, { integerOnly: true, label: 'Allotted units' });
                     await onUpdateAllotment({
                       mandateId: allotMandate.id,
                       action: 'allot',
-                      allottedRupees: parseFloat(allotAmount) || 0,
-                      unitsAllotted: parseFloat(allotUnits) || 0,
+                      allottedRupees: fromPaise(allottedPaise),
+                      unitsAllotted: units,
                     });
                     setAllotMandate(null);
                   } catch (e: any) {
@@ -572,7 +587,7 @@ export function InvestmentsScreen({
               ))}
             </View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {BROKERS.map((b) => (
+              {brokerOptions.map((b) => (
                 <Pressable
                   key={`buy-br-${b}`}
                   onPress={() => setBuyBroker(b)}
@@ -648,6 +663,36 @@ export function InvestmentsScreen({
                 ))}
               </ScrollView>
             )}
+            {(() => {
+              let previewCostPaise = 0;
+              let previewFeesPaise = 0;
+              let previewUnits = 0;
+              try {
+                previewCostPaise = parseStrictRupeesToPaise(buyCost, 'Purchase price');
+                previewFeesPaise = buyFees.trim()
+                  ? parseStrictRupeesToPaise(buyFees, 'Brokerage')
+                  : 0;
+                previewUnits = parseStrictUnits(buyUnits, { maxDecimals: 4, label: 'Units' });
+              } catch {
+                return null;
+              }
+              const totalInvPaise = previewCostPaise + previewFeesPaise;
+              const selectedBank = bankAccounts.find((a) => a.id === buyAccountId);
+              if (totalInvPaise <= 0 || previewUnits <= 0) return null;
+              return (
+                <View style={[styles.previewBox, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+                  <Text style={{ fontSize: 11, fontFamily: FONTS.bold, color: theme.textPrimary }}>
+                    {buySymbol.trim().toUpperCase() || 'STOCK'} • {buyBroker} • {previewUnits} units
+                  </Text>
+                  <Text style={{ fontSize: 11, fontFamily: FONTS.medium, color: theme.textSecondary }}>
+                    Total investment: {formatPaise(totalInvPaise, currency)}
+                    {buySource === 'bank' && selectedBank
+                      ? ` • Bank after: ${formatPaise(selectedBank.currentBalancePaise - totalInvPaise, currency)}`
+                      : ''}
+                  </Text>
+                </View>
+              );
+            })()}
             {errorMsg ? <Text style={[styles.errorText, { color: theme.expense }]}>{errorMsg}</Text> : null}
             <View style={styles.modalActions}>
               <Pressable onPress={() => setBuyModal(false)} style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
@@ -656,13 +701,18 @@ export function InvestmentsScreen({
               <Pressable
                 onPress={async () => {
                   try {
+                    const units = parseStrictUnits(buyUnits, { maxDecimals: 4, label: 'Units' });
+                    const costPaise = parseStrictRupeesToPaise(buyCost, 'Purchase price');
+                    const feesPaise = buyFees.trim()
+                      ? parseStrictRupeesToPaise(buyFees, 'Brokerage')
+                      : 0;
                     await onBuyLot({
                       workspaceId,
                       symbol: buySymbol,
                       broker: buyBroker,
-                      units: parseFloat(buyUnits) || 0,
-                      totalCostRupees: parseFloat(buyCost) || 0,
-                      feesRupees: parseFloat(buyFees) || 0,
+                      units,
+                      totalCostRupees: fromPaise(costPaise),
+                      feesRupees: fromPaise(feesPaise),
                       fundingSource: buySource,
                       accountId: buyAccountId,
                     });
@@ -744,13 +794,18 @@ export function InvestmentsScreen({
               <Pressable
                 onPress={async () => {
                   try {
+                    const unitsToSell = parseStrictUnits(sellUnits, { maxDecimals: 4, label: 'Units to sell' });
+                    const grossPaise = parseStrictRupeesToPaise(sellProceeds, 'Gross sale proceeds');
+                    const feesPaise = sellFees.trim()
+                      ? parseStrictRupeesToPaise(sellFees, 'Sell fees')
+                      : 0;
                     await onSellUnits({
                       workspaceId,
                       symbol: sellSymbol,
                       broker: sellBroker,
-                      unitsToSell: parseFloat(sellUnits) || 0,
-                      grossProceedsRupees: parseFloat(sellProceeds) || 0,
-                      sellFeesRupees: parseFloat(sellFees) || 0,
+                      unitsToSell,
+                      grossProceedsRupees: fromPaise(grossPaise),
+                      sellFeesRupees: fromPaise(feesPaise),
                     });
                     setSellModal(false);
                   } catch (e: any) {
@@ -793,7 +848,7 @@ export function InvestmentsScreen({
               ))}
             </View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {BROKERS.map((b) => (
+              {brokerOptions.map((b) => (
                 <Pressable
                   key={`cash-br-${b}`}
                   onPress={() => setCashBroker(b)}
@@ -852,10 +907,11 @@ export function InvestmentsScreen({
                     return;
                   }
                   try {
+                    const amtPaise = parseStrictRupeesToPaise(cashAmt, 'Transfer amount');
                     await onTransferBrokerCash({
                       workspaceId,
                       direction: cashDir,
-                      amountRupees: parseFloat(cashAmt) || 0,
+                      amountRupees: fromPaise(amtPaise),
                       accountId: cashAccountId,
                       broker: cashBroker,
                     });
@@ -952,4 +1008,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalBtnText: { fontSize: 13, fontFamily: FONTS.bold },
+  previewBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+    gap: 3,
+  },
 });

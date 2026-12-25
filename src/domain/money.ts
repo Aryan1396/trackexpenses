@@ -3,6 +3,74 @@
  * ₹10.00 = 1000 paise, ₹100.50 = 10050 paise.
  */
 
+const STRICT_RUPEES_RE =
+  /^-?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/;
+
+/**
+ * Strictly validates a monetary string or number (supporting plain, US, and Indian
+ * comma grouping and up to 2 decimal places) and converts it into integer paise.
+ * Rejects partial numeric strings like "2abc", malformed commas like "1,2", and >2 decimals.
+ */
+export function parseStrictRupeesToPaise(
+  raw: string | number,
+  label = 'Amount'
+): number {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) {
+      throw new Error(`${label} must be a valid number.`);
+    }
+    const scaled = raw * 100;
+    if (Math.abs(scaled - Math.round(scaled)) > 1e-6) {
+      throw new Error(`${label} cannot have more than 2 decimal places.`);
+    }
+    return Math.round(scaled);
+  }
+  const trimmed = String(raw ?? '').trim().replace(/^₹\s*/, '');
+  if (!trimmed) {
+    throw new Error(`${label} is required.`);
+  }
+  if (!STRICT_RUPEES_RE.test(trimmed)) {
+    throw new Error(`Enter a valid ${label.toLowerCase()} (e.g. 1200 or 1,200.50).`);
+  }
+  const num = Number(trimmed.replace(/,/g, ''));
+  if (!Number.isFinite(num)) {
+    throw new Error(`${label} must be a valid number.`);
+  }
+  return Math.round(num * 100);
+}
+
+/**
+ * Strictly validates an investment quantity string or number.
+ * Rejects partial strings ("2abc"), negative/zero values, >maxDecimals precision,
+ * and fractional shares when integerOnly is true (e.g. Indian equity IPOs).
+ */
+export function parseStrictUnits(
+  raw: string | number,
+  options?: { integerOnly?: boolean; maxDecimals?: number; label?: string }
+): number {
+  const label = options?.label ?? 'Units';
+  const maxDecimals = options?.maxDecimals ?? 4;
+  const text = typeof raw === 'number' ? String(raw) : String(raw ?? '').trim();
+  if (!text) {
+    throw new Error(`${label} is required.`);
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(text)) {
+    throw new Error(`Enter valid ${label.toLowerCase()} without extra characters.`);
+  }
+  const parts = text.split('.');
+  if (parts[1] && parts[1].length > maxDecimals) {
+    throw new Error(`${label} supports at most ${maxDecimals} decimal places.`);
+  }
+  const num = Number(text);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error(`${label} must be greater than 0.`);
+  }
+  if (options?.integerOnly && !Number.isInteger(num)) {
+    throw new Error(`${label} must be a whole number for this IPO.`);
+  }
+  return num;
+}
+
 export function toPaise(rupees: number | string): number {
   const num = typeof rupees === 'string' ? Number(rupees.replace(/,/g, '').trim()) : rupees;
   if (!Number.isFinite(num)) return 0;

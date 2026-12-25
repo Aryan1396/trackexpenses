@@ -16,6 +16,8 @@ import {
   allocateWeightedPaise,
   formatPaise,
   fromPaise,
+  parseStrictRupeesToPaise,
+  parseStrictUnits,
   toPaise,
 } from '../src/domain/money.ts';
 import {
@@ -910,4 +912,47 @@ test('Regression: Fractional investment units and split negative/unknown method 
       participants: [{ participantId: 'you', name: 'You', isYou: true }],
     })
   );
+});
+
+test('Regression: Strict rupee/unit parsing, unassigned handle reservation, and unpaid bill caps', () => {
+  assert.equal(parseStrictRupeesToPaise('1,200'), 120000);
+  assert.equal(parseStrictRupeesToPaise('1,25,000.50'), 12500050);
+  assert.throws(() => parseStrictRupeesToPaise('2abc'));
+  assert.throws(() => parseStrictRupeesToPaise('1.005'));
+  assert.throws(() => parseStrictRupeesToPaise('1,2'));
+
+  assert.equal(parseStrictUnits('1.5'), 1.5);
+  assert.throws(() => parseStrictUnits('1.5', { integerOnly: true }));
+  assert.throws(() => parseStrictUnits('2abc'));
+  assert.throws(() => parseStrictUnits('1.23456', { maxDecimals: 4 }));
+
+  assert.equal(normalizeHandle('unassigned').ok, false);
+
+  const budgetWithBill = calculateSafeToSpend({
+    takeHomePaise: 2000000,
+    paydayDay: 1,
+    needsPct: 50,
+    wantsPct: 30,
+    savingsPct: 20,
+    unpaidBillsPaise: 100000, // ₹1,000 rent
+    spentThisCyclePaise: 0,
+    monthlyBudgetPaise: 500000, // ₹5,000
+    availableCashAfterReservesPaise: 2000000,
+    now: new Date(2026, 11, 10),
+  });
+  assert.equal(budgetWithBill.safeToSpendPaise, 400000);
+
+  const cashWithBill = calculateSafeToSpend({
+    takeHomePaise: 2000000,
+    paydayDay: 1,
+    needsPct: 50,
+    wantsPct: 30,
+    savingsPct: 20,
+    unpaidBillsPaise: 100000, // ₹1,000 bill
+    spentThisCyclePaise: 0,
+    monthlyBudgetPaise: 1000000,
+    availableCashAfterReservesPaise: 300000, // ₹3,000 cash
+    now: new Date(2026, 11, 10),
+  });
+  assert.equal(cashWithBill.safeToSpendPaise, 200000);
 });

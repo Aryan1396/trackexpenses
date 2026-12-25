@@ -225,69 +225,77 @@ function TackerAppContent() {
   });
 
   const refreshData = useCallback(async () => {
-    await scanRecentPaymentSms();
-    const pending = await consumePendingQuickTransactions();
-    if (pending.length > 0) {
-      const [catsForMatch, learnedRules] = await Promise.all([
-        getCategories(),
-        getMerchantRules(),
-      ]);
-      for (const item of pending) {
-        if (item.amount > 0) {
-          const eventCreatedAt =
-            typeof item.eventTimeMs === 'number' && item.eventTimeMs > 0
-              ? new Date(item.eventTimeMs).toISOString()
-              : undefined;
-          if (item.type === 'income') {
-            await addPendingTransaction({
-              amount: item.amount,
-              paymentMode: item.paymentMode || 'UPI',
-              note: item.note || 'Incoming Credit',
-              merchantHint: item.merchantHint ?? '',
-              date: item.date,
-              createdAt: eventCreatedAt,
-            });
-          } else if (item.categoryId && item.categoryId > 0) {
-            await addTransaction({
-              amount: item.amount,
-              type: item.type || 'expense',
-              categoryId: item.categoryId,
-              paymentMode: item.paymentMode || 'UPI',
-              note: item.note || 'Quick Log',
-              date: item.date,
-              createdAt: eventCreatedAt,
-            });
-          } else {
-            const match = resolveAutoCategoryMatch(
-              item.merchantHint ?? '',
-              item.note ?? '',
-              catsForMatch,
-              learnedRules
-            );
-            if (match.matched && match.categoryId) {
-              await addTransaction({
-                amount: item.amount,
-                type: 'expense',
-                categoryId: match.categoryId,
-                paymentMode: item.paymentMode || 'UPI',
-                note: item.note || 'Auto-logged',
-                date: item.date,
-                createdAt: eventCreatedAt,
-              });
-            } else {
+    try {
+      await scanRecentPaymentSms();
+      const pending = await consumePendingQuickTransactions();
+      if (pending.length > 0) {
+        const [catsForMatch, learnedRules] = await Promise.all([
+          getCategories(),
+          getMerchantRules(),
+        ]);
+        for (const item of pending) {
+          if (item.amount > 0) {
+            const eventCreatedAt =
+              typeof item.eventTimeMs === 'number' && item.eventTimeMs > 0
+                ? new Date(item.eventTimeMs).toISOString()
+                : undefined;
+            if (item.type === 'income') {
               await addPendingTransaction({
                 amount: item.amount,
+                direction: 'credit',
+                source: 'sms',
                 paymentMode: item.paymentMode || 'UPI',
-                note: item.note || 'Unknown Merchant',
+                note: item.note || 'Incoming Credit',
                 merchantHint: item.merchantHint ?? '',
                 date: item.date,
                 createdAt: eventCreatedAt,
               });
+            } else if (item.categoryId && item.categoryId > 0) {
+              await addTransaction({
+                amount: item.amount,
+                type: item.type || 'expense',
+                categoryId: item.categoryId,
+                paymentMode: item.paymentMode || 'UPI',
+                note: item.note || 'Quick Log',
+                date: item.date,
+                createdAt: eventCreatedAt,
+              });
+            } else {
+              const match = resolveAutoCategoryMatch(
+                item.merchantHint ?? '',
+                item.note ?? '',
+                catsForMatch,
+                learnedRules
+              );
+              if (match.matched && match.categoryId) {
+                await addTransaction({
+                  amount: item.amount,
+                  type: 'expense',
+                  categoryId: match.categoryId,
+                  paymentMode: item.paymentMode || 'UPI',
+                  note: item.note || 'Auto-logged',
+                  date: item.date,
+                  createdAt: eventCreatedAt,
+                });
+              } else {
+                await addPendingTransaction({
+                  amount: item.amount,
+                  direction: 'debit',
+                  source: 'sms',
+                  paymentMode: item.paymentMode || 'UPI',
+                  note: item.note || 'Unknown Merchant',
+                  merchantHint: item.merchantHint ?? '',
+                  date: item.date,
+                  createdAt: eventCreatedAt,
+                });
+              }
             }
           }
         }
+        autoBackupIfSignedIn();
       }
-      autoBackupIfSignedIn();
+    } catch {
+      // Automation capture errors must never block loading local database & dashboard
     }
     const cfgPre = await getSettings();
     const wsListAll = await getWorkspaces();

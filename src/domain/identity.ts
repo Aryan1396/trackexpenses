@@ -12,6 +12,7 @@ const RESERVED_HANDLES = new Set([
   'root',
   'staff',
   'official',
+  'unassigned',
 ]);
 
 export interface NormalizedHandleResult {

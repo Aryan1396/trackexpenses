@@ -884,18 +884,22 @@ export function KhataScreen({
               ]}
             >
               <View style={[styles.qrIconBox, { backgroundColor: '#FFFFFF', borderColor: theme.border }]}>
-                <QrMatrixSvg
-                  value={
-                    userHandle
-                      ? `https://tracker.app/u/@${userHandle}`
-                      : effectivePublicCode
-                      ? `tracker://u/${effectivePublicCode}`
-                      : 'tracker://u/unassigned'
-                  }
-                  size={124}
-                  fgColor="#181411"
-                  bgColor="#FFFFFF"
-                />
+                {userHandle || effectivePublicCode ? (
+                  <QrMatrixSvg
+                    value={
+                      userHandle
+                        ? `https://tracker.app/u/@${userHandle}`
+                        : `tracker://u/${effectivePublicCode}`
+                    }
+                    size={124}
+                    fgColor="#181411"
+                    bgColor="#FFFFFF"
+                  />
+                ) : (
+                  <Text style={[styles.itemSub, { color: theme.textSecondary, padding: 18 }]}>
+                    Claim a @handle below to generate your QR code.
+                  </Text>
+                )}
               </View>
               <Text style={[styles.itemTitle, { color: theme.textPrimary, fontSize: 16 }]}>
                 {userName}

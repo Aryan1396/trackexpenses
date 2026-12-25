@@ -26,7 +26,7 @@ import {
   Transaction,
   Workspace,
 } from '../types';
-import { fromPaise, toPaise } from '../domain/money';
+import { fromPaise, parseStrictUnits, toPaise } from '../domain/money';
 import { buildJournalPostings, EntryKind } from '../domain/accounting';
 import { calculateLotDisposal } from '../domain/investments';
 import { BudgetTemplateId, clampPaydayDay, SalaryPlanConfig, validateSalaryPercentages } from '../domain/salaryPlan';
@@ -350,7 +350,32 @@ export async function initDatabase(): Promise<void> {
       date TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS repayment_allocations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL,
+      repayment_id INTEGER NOT NULL,
+      split_expense_id INTEGER NOT NULL,
+      person_id INTEGER NOT NULL,
+      allocated_amount_paise INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
+
+  try {
+    await db.execAsync('ALTER TABLE pending_transactions ADD COLUMN amount_paise INTEGER;');
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE pending_transactions ADD COLUMN direction TEXT NOT NULL DEFAULT 'unknown';");
+  } catch {}
+  try {
+    await db.execAsync('ALTER TABLE pending_transactions ADD COLUMN account_id INTEGER;');
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE pending_transactions ADD COLUMN reference_id TEXT NOT NULL DEFAULT '';");
+  } catch {}
+  try {
+    await db.execAsync("ALTER TABLE pending_transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';");
+  } catch {}
 
   try {
     await db.execAsync('ALTER TABLE settings ADD COLUMN gesture_enabled INTEGER NOT NULL DEFAULT 0;');
@@ -745,6 +770,48 @@ export async function getTransactions(workspaceId?: number): Promise<Transaction
   });
 }
 
+async function validateRefundTx(
+  db: SQLite.SQLiteDatabase,
+  params: {
+    workspaceId: number;
+    refundAmountPaise: number;
+    refundOfTransactionId?: number | null;
+    excludeRefundId?: number;
+  }
+): Promise<number> {
+  if (!params.refundOfTransactionId || params.refundOfTransactionId <= 0) {
+    throw new Error('Refund must link to an original purchase.');
+  }
+  const origTxn = await db.getFirstAsync<{
+    id: number;
+    amount_paise: number;
+    type: EntryType;
+    entry_kind: EntryKind | null;
+  }>(
+    'SELECT id, amount_paise, type, entry_kind FROM transactions WHERE id = ? AND workspace_id = ?',
+    [params.refundOfTransactionId, params.workspaceId]
+  );
+  if (!origTxn || origTxn.type !== 'expense' || origTxn.entry_kind === 'refund') {
+    throw new Error('Linked original purchase must be an expense in the selected workspace.');
+  }
+  const prevRow = params.excludeRefundId
+    ? await db.getFirstAsync<{ total: number | null }>(
+        "SELECT COALESCE(SUM(amount_paise), 0) as total FROM transactions WHERE refund_of_transaction_id = ? AND entry_kind = 'refund' AND id != ?",
+        [origTxn.id, params.excludeRefundId]
+      )
+    : await db.getFirstAsync<{ total: number | null }>(
+        "SELECT COALESCE(SUM(amount_paise), 0) as total FROM transactions WHERE refund_of_transaction_id = ? AND entry_kind = 'refund'",
+        [origTxn.id]
+      );
+  const remainingPaise = Math.max(0, origTxn.amount_paise - (prevRow?.total ?? 0));
+  if (params.refundAmountPaise > remainingPaise) {
+    throw new Error(
+      `Refund (${fromPaise(params.refundAmountPaise)}) exceeds remaining refundable amount (${fromPaise(remainingPaise)}).`
+    );
+  }
+  return origTxn.id;
+}
+
 export async function addTransaction(input: {
   amount: number;
   type: EntryType;
@@ -769,14 +836,19 @@ export async function addTransaction(input: {
   const amountPaise = toPaise(input.amount);
   const cleanAmount = fromPaise(amountPaise);
   const kind: EntryKind = input.entryKind ?? (input.type === 'income' ? 'income' : 'expense');
-  if (kind === 'refund' && !input.refundOfTransactionId) {
-    throw new Error('Refund must link to an original purchase.');
-  }
 
   await db.withTransactionAsync(async () => {
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = input.workspaceId ?? defaults.workspaceId;
     const accountId = await resolveDefaultAccountId(db, workspaceId, input.paymentMode, input.accountId);
+    let refundOfId: number | null = null;
+    if (kind === 'refund') {
+      refundOfId = await validateRefundTx(db, {
+        workspaceId,
+        refundAmountPaise: amountPaise,
+        refundOfTransactionId: input.refundOfTransactionId,
+      });
+    }
 
     const res = await db.runAsync(
       'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at, refund_of_transaction_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -792,7 +864,7 @@ export async function addTransaction(input: {
         input.note.trim(),
         dateStr,
         createdAt,
-        input.refundOfTransactionId ?? null,
+        refundOfId,
       ]
     );
     const txnId = res.lastInsertRowId;
@@ -834,6 +906,10 @@ export async function updateTransaction(
     note: string;
   }
 ): Promise<void> {
+  assertExactRupeesPrecision(data.amount, 'Transaction amount');
+  if (data.amount <= 0) {
+    throw new Error('Transaction amount must be greater than 0.');
+  }
   const db = await getDb();
   const amountPaise = toPaise(data.amount);
   const cleanAmount = fromPaise(amountPaise);
@@ -857,10 +933,15 @@ export async function updateTransaction(
     );
     if (!existing) return;
 
-    if (existing.split_expense_id && existing.amount_paise !== amountPaise) {
-      throw new Error(
-        'Split expenses cannot be resized in quick edit; delete and re-split in Khata to keep participant shares balanced.'
-      );
+    if (existing.split_expense_id) {
+      if (existing.amount_paise !== amountPaise) {
+        throw new Error(
+          'Split expenses cannot be resized in quick edit; delete and re-split in Khata to keep participant shares balanced.'
+        );
+      }
+      if (data.type !== 'expense' || (data.entryKind && data.entryKind !== 'expense')) {
+        throw new Error('Split expenses cannot be converted into income or another transaction type.');
+      }
     }
 
     const kind: EntryKind =
@@ -870,6 +951,15 @@ export async function updateTransaction(
         : data.type === 'income'
         ? 'income'
         : 'expense');
+
+    if (kind === 'refund') {
+      await validateRefundTx(db, {
+        workspaceId: existing.workspace_id ?? 1,
+        refundAmountPaise: amountPaise,
+        refundOfTransactionId: existing.refund_of_transaction_id,
+        excludeRefundId: id,
+      });
+    }
 
     // BUG-55: Protect original purchase against incompatible edits when refunds are linked
     const linkedRefundRow = await db.getFirstAsync<{ total: number | null; cnt: number }>(
@@ -1038,8 +1128,25 @@ export async function deleteTransaction(id: number): Promise<void> {
       split_expense_id: number | null;
     }>('SELECT workspace_id, split_expense_id FROM transactions WHERE id = ?', [id]);
 
+    const existingLinkedRefunds = await db.getFirstAsync<{ cnt: number }>(
+      "SELECT COUNT(*) as cnt FROM transactions WHERE refund_of_transaction_id = ? AND entry_kind = 'refund'",
+      [id]
+    );
+    if ((existingLinkedRefunds?.cnt ?? 0) > 0) {
+      throw new Error('Cannot delete a purchase that has linked refunds. Delete or unlink the refunds first.');
+    }
+
     if (existing?.split_expense_id) {
       const splitId = existing.split_expense_id;
+      const allocRow = await db.getFirstAsync<{ total: number | null }>(
+        'SELECT COALESCE(SUM(allocated_amount_paise), 0) as total FROM repayment_allocations WHERE split_expense_id = ?',
+        [splitId]
+      );
+      if ((allocRow?.total ?? 0) > 0) {
+        throw new Error(
+          'Cannot delete a partially repaid split expense. Reconcile or reverse repayments first.'
+        );
+      }
       const linkedKhata = await db.getAllAsync<{
         id: number;
         person_id: number;
@@ -1133,24 +1240,18 @@ export async function clearAllTransactions(workspaceId: number): Promise<void> {
         }
       }
       await db.runAsync(
-        'DELETE FROM khata_entries WHERE workspace_id = ? AND split_expense_id IS NOT NULL',
+        'DELETE FROM repayment_allocations WHERE workspace_id = ?',
+        [workspaceId]
+      );
+      await db.runAsync(
+        'DELETE FROM khata_entries WHERE workspace_id = ?',
         [workspaceId]
       );
       await db.runAsync('DELETE FROM split_expenses WHERE workspace_id = ?', [workspaceId]);
-      const people = await db.getAllAsync<{ id: number }>(
-        'SELECT id FROM khata_people WHERE workspace_id = ?',
+      await db.runAsync(
+        'UPDATE khata_people SET net_balance_paise = 0 WHERE workspace_id = ?',
         [workspaceId]
       );
-      for (const p of people) {
-        const agg = await db.getFirstAsync<{ net: number | null }>(
-          "SELECT SUM(CASE WHEN direction IN ('you_gave', 'you_repaid') THEN amount_paise ELSE -amount_paise END) as net FROM khata_entries WHERE person_id = ?",
-          [p.id]
-        );
-        await db.runAsync('UPDATE khata_people SET net_balance_paise = ? WHERE id = ?', [
-          agg?.net ?? 0,
-          p.id,
-        ]);
-      }
     }
 
     await db.runAsync(
@@ -1288,6 +1389,11 @@ export async function getPendingTransactions(): Promise<PendingTransaction[]> {
   const rows = await db.getAllAsync<{
     id: number;
     amount: number;
+    amount_paise?: number | null;
+    direction?: 'credit' | 'debit' | 'unknown';
+    account_id?: number | null;
+    reference_id?: string;
+    source?: 'sms' | 'notification' | 'manual';
     payment_mode: PaymentMode;
     note: string;
     merchant_hint: string;
@@ -1298,6 +1404,11 @@ export async function getPendingTransactions(): Promise<PendingTransaction[]> {
   return rows.map((r) => ({
     id: r.id,
     amount: r.amount,
+    amountPaise: r.amount_paise ?? toPaise(r.amount),
+    direction: r.direction ?? 'unknown',
+    accountId: r.account_id ?? null,
+    referenceId: r.reference_id ?? '',
+    source: r.source ?? 'manual',
     paymentMode: r.payment_mode,
     note: r.note,
     merchantHint: r.merchant_hint,
@@ -1311,15 +1422,31 @@ export async function addPendingTransaction(input: {
   paymentMode: PaymentMode;
   note: string;
   merchantHint?: string;
+  direction?: 'credit' | 'debit' | 'unknown';
+  accountId?: number | null;
+  referenceId?: string;
+  source?: 'sms' | 'notification' | 'manual';
   date?: string;
   createdAt?: string;
 }): Promise<void> {
+  assertExactRupeesPrecision(input.amount, 'Pending amount');
+  if (input.amount <= 0) {
+    throw new Error('Pending transaction amount must be greater than 0.');
+  }
+  const amountPaise = toPaise(input.amount);
+  const cleanAmount = fromPaise(amountPaise);
   const db = await getDb();
   const dateStr = input.date || formatDate(new Date());
+  assertValidCalendarDate(dateStr);
   await db.runAsync(
-    'INSERT INTO pending_transactions (amount, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO pending_transactions (amount, amount_paise, direction, account_id, reference_id, source, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [
-      input.amount,
+      cleanAmount,
+      amountPaise,
+      input.direction ?? 'unknown',
+      input.accountId ?? null,
+      (input.referenceId ?? '').trim(),
+      input.source ?? 'manual',
       input.paymentMode,
       input.note.trim(),
       (input.merchantHint || '').trim(),
@@ -1350,24 +1477,28 @@ export async function approvePendingTransaction(
     const row = await db.getFirstAsync<{
       id: number;
       amount: number;
+      amount_paise?: number | null;
+      direction?: 'credit' | 'debit' | 'unknown';
+      account_id?: number | null;
       payment_mode: PaymentMode;
       note: string;
       date: string;
       created_at: string;
     }>(
-      'SELECT id, amount, payment_mode, note, date, created_at FROM pending_transactions WHERE id = ?',
+      'SELECT id, amount, amount_paise, direction, account_id, payment_mode, note, date, created_at FROM pending_transactions WHERE id = ?',
       [pendingId]
     );
     if (!row) return;
 
     originalNote = row.note ?? '';
     const finalNote = (customNote ?? row.note ?? '').trim() || 'Auto-logged';
-    const amountPaise = toPaise(row.amount);
+    const amountPaise = row.amount_paise ?? toPaise(row.amount);
     const cleanAmount = fromPaise(amountPaise);
     const createdAt = row.created_at || new Date().toISOString();
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
     const workspaceId = options?.workspaceId ?? defaults.workspaceId;
-    const entryKind: EntryKind = options?.entryKind ?? 'expense';
+    const entryKind: EntryKind =
+      options?.entryKind ?? (row.direction === 'credit' ? 'income' : 'expense');
     if (entryKind === 'self_transfer') {
       if (!options?.accountId || !options?.toAccountId) {
         throw new Error('Select both source and destination accounts for a self-transfer.');
@@ -1429,25 +1560,12 @@ export async function approvePendingTransaction(
     const accountId = await resolveDefaultAccountId(db, workspaceId, row.payment_mode, options?.accountId);
 
     let refundOfId: number | null = null;
-    if (entryKind === 'refund' && typeof options?.refundOfTransactionId === 'number') {
-      const origTxn = await db.getFirstAsync<{ id: number; amount_paise: number }>(
-        "SELECT id, amount_paise FROM transactions WHERE id = ? AND workspace_id = ? AND type = 'expense'",
-        [options.refundOfTransactionId, workspaceId]
-      );
-      if (!origTxn) {
-        throw new Error('Linked original purchase must belong to the selected workspace.');
-      }
-      const prevRefundRow = await db.getFirstAsync<{ total: number | null }>(
-        "SELECT COALESCE(SUM(amount_paise), 0) as total FROM transactions WHERE refund_of_transaction_id = ? AND entry_kind = 'refund'",
-        [origTxn.id]
-      );
-      const remainingPaise = Math.max(0, origTxn.amount_paise - (prevRefundRow?.total ?? 0));
-      if (amountPaise > remainingPaise) {
-        throw new Error(
-          `Refund (${fromPaise(amountPaise)}) exceeds remaining refundable amount (${fromPaise(remainingPaise)}).`
-        );
-      }
-      refundOfId = origTxn.id;
+    if (entryKind === 'refund') {
+      refundOfId = await validateRefundTx(db, {
+        workspaceId,
+        refundAmountPaise: amountPaise,
+        refundOfTransactionId: options?.refundOfTransactionId,
+      });
     }
 
     const res = await db.runAsync(
@@ -1888,10 +2006,15 @@ export async function restoreBackupSnapshot(
     if (Array.isArray(payload.pendingTransactions)) {
       for (const p of payload.pendingTransactions) {
         await db.runAsync(
-          'INSERT INTO pending_transactions (id, amount, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO pending_transactions (id, amount, amount_paise, direction, account_id, reference_id, source, payment_mode, note, merchant_hint, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           [
             p.id,
             p.amount,
+            p.amountPaise ?? toPaise(p.amount),
+            p.direction ?? 'unknown',
+            p.accountId ?? null,
+            p.referenceId ?? '',
+            p.source ?? 'manual',
             p.paymentMode || 'UPI',
             p.note || '',
             p.merchantHint || '',
@@ -2519,6 +2642,33 @@ export async function addKhataEntry(input: {
       [input.workspaceId, input.personId, input.direction, amountPaise, mode, note, dateStr, now]
     );
 
+    if (input.direction === 'you_received') {
+      const openSplits = await db.getAllAsync<{
+        id: number;
+        split_expense_id: number;
+        amount_paise: number;
+      }>(
+        "SELECT id, split_expense_id, amount_paise FROM khata_entries WHERE workspace_id = ? AND person_id = ? AND direction = 'you_gave' AND split_expense_id IS NOT NULL ORDER BY date ASC, id ASC",
+        [input.workspaceId, input.personId]
+      );
+      let remainingToAllocate = amountPaise;
+      for (const sp of openSplits) {
+        if (remainingToAllocate <= 0) break;
+        const alreadyRow = await db.getFirstAsync<{ total: number | null }>(
+          'SELECT COALESCE(SUM(allocated_amount_paise), 0) as total FROM repayment_allocations WHERE split_expense_id = ? AND person_id = ?',
+          [sp.split_expense_id, input.personId]
+        );
+        const openForSplit = Math.max(0, sp.amount_paise - (alreadyRow?.total ?? 0));
+        if (openForSplit <= 0) continue;
+        const alloc = Math.min(openForSplit, remainingToAllocate);
+        await db.runAsync(
+          'INSERT INTO repayment_allocations (workspace_id, repayment_id, split_expense_id, person_id, allocated_amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [input.workspaceId, entryRes.lastInsertRowId, sp.split_expense_id, input.personId, alloc, now]
+        );
+        remainingToAllocate -= alloc;
+      }
+    }
+
     const deltaPaise = khataDirectionToDeltaPaise(input.direction, amountPaise);
     await db.runAsync(
       'UPDATE khata_people SET net_balance_paise = net_balance_paise + ? WHERE id = ?',
@@ -2652,7 +2802,10 @@ export async function recordSplitExpense(input: {
   if (new Set(personIds).size !== personIds.length) {
     throw new Error('Duplicate participants are not allowed in a split.');
   }
+  assertExactRupeesPrecision(input.totalRupees, 'Split total');
   const totalPaise = toPaise(input.totalRupees);
+  const dateStrCheck = input.date || formatDate(new Date());
+  assertValidCalendarDate(dateStrCheck);
   const participantsList = [
     ...(input.includeYou
       ? [{ participantId: 'you', name: 'You', isYou: true, value: input.yourValue }]
@@ -3403,6 +3556,9 @@ export async function updateIpoAllotment(input: {
     if (m.status !== 'blocked') throw new Error('Mandate is already finalized.');
 
     if (action === 'no_allotment') {
+      if (input.allottedRupees > 0 || input.unitsAllotted > 0) {
+        throw new Error('No-allotment release cannot include positive allotted amount or units.');
+      }
       await db.runAsync(
         'UPDATE investment_mandates SET status = ?, allotted_paise = 0, units_allotted = 0, updated_at = ? WHERE id = ?',
         ['released', now, m.id]
@@ -3413,8 +3569,8 @@ export async function updateIpoAllotment(input: {
     if (!Number.isFinite(allottedPaise) || allottedPaise <= 0) {
       throw new Error('Enter a valid allotted amount greater than 0, or choose No Allotment.');
     }
-    if (!Number.isFinite(units) || units <= 0) {
-      throw new Error('Enter valid allotted units greater than 0, or choose No Allotment.');
+    if (!Number.isFinite(units) || units <= 0 || !Number.isInteger(units)) {
+      throw new Error('IPO equity allotment requires a whole number of shares.');
     }
 
     if (allottedPaise > m.blocked_paise) {
@@ -3463,8 +3619,7 @@ export async function buyInvestmentLot(input: {
   }
   const symbol = input.symbol.trim().toUpperCase();
   if (!symbol) throw new Error('Instrument symbol is required.');
-  const units = Math.round(input.units * 10000) / 10000;
-  if (!Number.isFinite(units) || units <= 0) throw new Error('Units must be greater than 0.');
+  const units = parseStrictUnits(input.units, { maxDecimals: 4, label: 'Units' });
   assertExactRupeesPrecision(input.totalCostRupees, 'Purchase price');
   const feesRupees = input.feesRupees ?? 0;
   assertExactRupeesPrecision(feesRupees, 'Brokerage/fees');
@@ -3528,6 +3683,7 @@ export async function sellInvestmentUnits(input: {
 }): Promise<void> {
   const symbol = input.symbol.trim().toUpperCase();
   const brokerFilter = input.broker ? canonicalizeBroker(input.broker) : '';
+  parseStrictUnits(input.unitsToSell, { maxDecimals: 4, label: 'Units to sell' });
   assertExactRupeesPrecision(input.grossProceedsRupees, 'Gross sale proceeds');
   const sellFeesRupees = input.sellFeesRupees ?? 0;
   assertExactRupeesPrecision(sellFeesRupees, 'Sell fees');
@@ -3552,6 +3708,12 @@ export async function sellInvestmentUnits(input: {
           'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND remaining_units > 0 AND trade_date <= ? ORDER BY trade_date ASC, id ASC',
           [input.workspaceId, symbol, tradeDate]
         );
+    if (!brokerFilter) {
+      const distinctBrokers = new Set(rows.map((r) => canonicalizeBroker(r.broker)));
+      if (distinctBrokers.size > 1) {
+        throw new Error(`Select which broker to sell ${symbol} from.`);
+      }
+    }
     const lots: InvestmentLot[] = rows.map((r) => ({
       id: r.id,
       workspaceId: r.workspace_id,
@@ -3583,25 +3745,42 @@ export async function sellInvestmentUnits(input: {
       );
     }
 
-    const firstLotId = sale.allocations[0]?.lotId ?? 0;
     const broker = brokerFilter || lots[0]?.broker || 'Groww';
 
-    await db.runAsync(
-      'INSERT INTO investment_disposals (workspace_id, lot_id, symbol, units_sold, gross_proceeds_paise, sell_fees_paise, net_proceeds_paise, cost_released_paise, realised_gain_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [
-        input.workspaceId,
-        firstLotId,
-        symbol,
-        sale.unitsSold,
-        sale.grossProceedsPaise,
-        sale.sellFeesPaise,
-        sale.netProceedsPaise,
-        sale.costReleasedPaise,
-        sale.realisedGainPaise,
-        tradeDate,
-        now,
-      ]
-    );
+    // Store one disposal record per lot allocation so every lot ID is preserved accurately.
+    let remainingGross = sale.grossProceedsPaise;
+    let remainingFees = sale.sellFeesPaise;
+    for (let i = 0; i < sale.allocations.length; i++) {
+      const alloc = sale.allocations[i];
+      const isLast = i === sale.allocations.length - 1;
+      const allocGross = isLast
+        ? remainingGross
+        : Math.round((sale.grossProceedsPaise * alloc.unitsSold) / sale.unitsSold);
+      const allocFees = isLast
+        ? remainingFees
+        : Math.round((sale.sellFeesPaise * alloc.unitsSold) / sale.unitsSold);
+      remainingGross -= allocGross;
+      remainingFees -= allocFees;
+      const allocNet = allocGross - allocFees;
+      const allocGain = allocNet - alloc.costReleasedPaise;
+
+      await db.runAsync(
+        'INSERT INTO investment_disposals (workspace_id, lot_id, symbol, units_sold, gross_proceeds_paise, sell_fees_paise, net_proceeds_paise, cost_released_paise, realised_gain_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          input.workspaceId,
+          alloc.lotId,
+          symbol,
+          alloc.unitsSold,
+          allocGross,
+          allocFees,
+          allocNet,
+          alloc.costReleasedPaise,
+          allocGain,
+          tradeDate,
+          now,
+        ]
+      );
+    }
 
     if (sale.netProceedsPaise > 0) {
       await db.runAsync(

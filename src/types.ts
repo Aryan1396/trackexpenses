@@ -180,6 +180,11 @@ export interface Transaction {
 export interface PendingTransaction {
   id: number;
   amount: number;
+  amountPaise?: number;
+  direction?: 'credit' | 'debit' | 'unknown';
+  accountId?: number | null;
+  referenceId?: string;
+  source?: 'sms' | 'notification' | 'manual';
   paymentMode: PaymentMode;
   note: string;
   merchantHint: string;

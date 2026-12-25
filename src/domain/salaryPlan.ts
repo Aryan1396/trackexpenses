@@ -171,11 +171,11 @@ export function calculateSafeToSpend(params: {
     takeHome - savingsTargetPaise - unpaidBillsPaise - spentThisCyclePaise;
   const budgetCapPaise =
     params.monthlyBudgetPaise && params.monthlyBudgetPaise > 0
-      ? Math.round(params.monthlyBudgetPaise) - spentThisCyclePaise
+      ? Math.round(params.monthlyBudgetPaise) - spentThisCyclePaise - unpaidBillsPaise
       : Number.POSITIVE_INFINITY;
   const cashCapPaise =
     typeof params.availableCashAfterReservesPaise === 'number'
-      ? Math.round(params.availableCashAfterReservesPaise)
+      ? Math.round(params.availableCashAfterReservesPaise) - unpaidBillsPaise
       : Number.POSITIVE_INFINITY;
 
   const rawSafePaise = Math.min(salaryRemainingPaise, budgetCapPaise, cashCapPaise);
