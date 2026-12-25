@@ -125,8 +125,7 @@ export function KhataScreen({
   const [sharePreviewOpen, setSharePreviewOpen] = useState(false);
   const [lendBorrowModal, setLendBorrowModal] = useState(false);
 
-  const [fallbackCode] = useState(() => generatePublicCode());
-  const effectivePublicCode = publicCode || fallbackCode;
+  const effectivePublicCode = publicCode;
 
   const [entryModal, setEntryModal] = useState<KhataDirection | null>(null);
   const [entryAmt, setEntryAmt] = useState('');
@@ -889,7 +888,9 @@ export function KhataScreen({
                   value={
                     userHandle
                       ? `https://tracker.app/u/@${userHandle}`
-                      : `tracker://u/${effectivePublicCode}`
+                      : effectivePublicCode
+                      ? `tracker://u/${effectivePublicCode}`
+                      : 'tracker://u/unassigned'
                   }
                   size={124}
                   fgColor="#181411"
@@ -900,7 +901,8 @@ export function KhataScreen({
                 {userName}
               </Text>
               <Text style={[styles.itemSub, { color: theme.mainComp, fontFamily: FONTS.extraBold }]}>
-                {userHandle ? `@${userHandle}` : 'No @handle claimed yet'} • ID {formatPublicCode(effectivePublicCode)}
+                {userHandle ? `@${userHandle}` : 'No @handle claimed yet'} •{' '}
+                {effectivePublicCode ? `ID ${formatPublicCode(effectivePublicCode)}` : 'ID pending'}
               </Text>
               <Text style={[styles.itemSub, { color: theme.textSecondary, textAlign: 'center' }]}>
                 Share your Tracker ID so friends can find you. Never used for UPI payments.

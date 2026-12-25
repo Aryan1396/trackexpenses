@@ -23,6 +23,7 @@ export interface SafeToSpendResult {
   unpaidBillsPaise: number;
   spentThisCyclePaise: number;
   safeToSpendPaise: number;
+  shortfallPaise: number;
   dailySafePaise: number;
 }
 
@@ -131,6 +132,8 @@ export function calculateSafeToSpend(params: {
   savingsPct: number;
   unpaidBillsPaise: number;
   spentThisCyclePaise: number;
+  monthlyBudgetPaise?: number;
+  availableCashAfterReservesPaise?: number;
   now?: Date;
 }): SafeToSpendResult {
   const takeHome = Math.max(0, Math.round(params.takeHomePaise));
@@ -151,6 +154,7 @@ export function calculateSafeToSpend(params: {
       unpaidBillsPaise: 0,
       spentThisCyclePaise: 0,
       safeToSpendPaise: 0,
+      shortfallPaise: 0,
       dailySafePaise: 0,
     };
   }
@@ -163,8 +167,20 @@ export function calculateSafeToSpend(params: {
   const unpaidBillsPaise = Math.max(0, Math.round(params.unpaidBillsPaise));
   const spentThisCyclePaise = Math.max(0, Math.round(params.spentThisCyclePaise));
 
-  const safeToSpendPaise =
+  const salaryRemainingPaise =
     takeHome - savingsTargetPaise - unpaidBillsPaise - spentThisCyclePaise;
+  const budgetCapPaise =
+    params.monthlyBudgetPaise && params.monthlyBudgetPaise > 0
+      ? Math.round(params.monthlyBudgetPaise) - spentThisCyclePaise
+      : Number.POSITIVE_INFINITY;
+  const cashCapPaise =
+    typeof params.availableCashAfterReservesPaise === 'number'
+      ? Math.round(params.availableCashAfterReservesPaise)
+      : Number.POSITIVE_INFINITY;
+
+  const rawSafePaise = Math.min(salaryRemainingPaise, budgetCapPaise, cashCapPaise);
+  const shortfallPaise = rawSafePaise < 0 ? Math.abs(rawSafePaise) : 0;
+  const safeToSpendPaise = Math.max(0, rawSafePaise);
   const dailySafePaise =
     safeToSpendPaise > 0 ? Math.floor(safeToSpendPaise / daysUntilPayday) : 0;
 
@@ -179,6 +195,7 @@ export function calculateSafeToSpend(params: {
     unpaidBillsPaise,
     spentThisCyclePaise,
     safeToSpendPaise,
+    shortfallPaise,
     dailySafePaise,
   };
 }

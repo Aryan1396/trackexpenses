@@ -238,7 +238,16 @@ function TackerAppContent() {
             typeof item.eventTimeMs === 'number' && item.eventTimeMs > 0
               ? new Date(item.eventTimeMs).toISOString()
               : undefined;
-          if (item.categoryId && item.categoryId > 0) {
+          if (item.type === 'income') {
+            await addPendingTransaction({
+              amount: item.amount,
+              paymentMode: item.paymentMode || 'UPI',
+              note: item.note || 'Incoming Credit',
+              merchantHint: item.merchantHint ?? '',
+              date: item.date,
+              createdAt: eventCreatedAt,
+            });
+          } else if (item.categoryId && item.categoryId > 0) {
             await addTransaction({
               amount: item.amount,
               type: item.type || 'expense',
@@ -479,8 +488,7 @@ function TackerAppContent() {
     );
   }
 
-  if (!settings.profileDone || !settings.userHandle || !settings.publicCode) {
-    const needsIdentityOnly = Boolean(settings.profileDone);
+  if (!settings.profileDone) {
     return (
       <View style={[styles.root, { backgroundColor: theme.bgCanvas }]}>
         <StatusBar style={settings.themeMode === 'dark' ? 'light' : 'dark'} />
@@ -491,7 +499,7 @@ function TackerAppContent() {
           initialHandle={settings.userHandle ?? ''}
           initialPublicCode={settings.publicCode ?? ''}
           profileDone={settings.profileDone}
-          needsIdentityOnly={needsIdentityOnly}
+          needsIdentityOnly={false}
           onSaveProfile={async (data) => {
             await handleUpdateSettings({
               userName: data.userName,
@@ -611,6 +619,17 @@ function TackerAppContent() {
                 goals={savingsGoals}
                 bills={recurringBills}
                 transactions={transactions}
+                monthlyBudget={settings.monthlyBudget}
+                availableCashPaise={Math.max(
+                  0,
+                  accounts
+                    .filter((a) => !a.isArchived && a.kind !== 'credit_card')
+                    .reduce((s, a) => s + a.currentBalancePaise, 0) -
+                    invMandates.reduce(
+                      (s, m) => s + (m.status === 'blocked' ? m.blockedPaise : 0),
+                      0
+                    )
+                )}
                 onSaveSalaryPlan={async (input) => {
                   await saveSalaryPlan(input);
                   await refreshData();

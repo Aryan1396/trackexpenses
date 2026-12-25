@@ -70,54 +70,7 @@ export type ParsedIdentityScan =
   | { kind: 'upi_rejected'; message: string }
   | { kind: 'invalid'; message: string };
 
-/**
- * Parses a Tracker profile QR, deep link, @handle, or 8-digit public ID.
- * Explicitly rejects UPI payment QRs so they never trigger payment or friend actions.
- */
-export function parseTrackerQrOrLink(raw: string): ParsedIdentityScan {
-  const text = raw.trim();
-  if (!text) {
-    return { kind: 'invalid', message: 'Enter a @handle, 8-digit ID, or Tracker link.' };
-  }
-  if (/^upi:\/\//i.test(text) || /pa=[a-z0-9.\-_]+@[a-z0-9]+/i.test(text)) {
-    return {
-      kind: 'upi_rejected',
-      message: 'UPI payment QRs cannot be added as Tracker friends.',
-    };
-  }
-
-  // Match https://tracker.app/u/@handle or tracker://u/58261409
-  if (/^https?:\/\//i.test(text) || /^tracker:\/\//i.test(text)) {
-    const urlMatch = text.match(/^(https?:\/\/([^/]+)|tracker:\/\/u)\/([^/?#]+)/i);
-    if (!urlMatch) {
-      return { kind: 'invalid', message: 'Invalid Tracker profile link.' };
-    }
-    if (/^https?:\/\//i.test(text)) {
-      const host = (urlMatch[2] || '').toLowerCase();
-      if (host !== 'tracker.app' && host !== 'www.tracker.app') {
-        return { kind: 'invalid', message: 'Unsupported profile link domain.' };
-      }
-      if (!/\/u\/[^/?#]+/i.test(text)) {
-        return { kind: 'invalid', message: 'Invalid Tracker profile path.' };
-      }
-    }
-    let decoded = '';
-    try {
-      const rawSeg = /^tracker:\/\//i.test(text)
-        ? urlMatch[3]
-        : text.replace(/^https?:\/\/[^/]+\/u\//i, '').split(/[?#]/)[0];
-      decoded = decodeURIComponent(rawSeg);
-    } catch {
-      return { kind: 'invalid', message: 'Malformed encoding in Tracker profile link.' };
-    }
-    if (!decoded) {
-      return { kind: 'invalid', message: 'Missing handle or code in Tracker profile link.' };
-    }
-    return parseTrackerQrOrLink(decoded);
-  }
-
-  const token = text;
-
+function parseIdentityToken(token: string): ParsedIdentityScan {
   const digitsOnly = token.replace(/\s+/g, '');
   if (/^\d{8}$/.test(digitsOnly)) {
     if (!isValidPublicCode(digitsOnly)) {
@@ -138,6 +91,48 @@ export function parseTrackerQrOrLink(raw: string): ParsedIdentityScan {
     kind: 'invalid',
     message: 'Unrecognized Tracker ID. Enter @handle or 8-digit code.',
   };
+}
+
+/**
+ * Parses a Tracker profile QR, deep link, @handle, or 8-digit public ID.
+ * Explicitly rejects UPI payment QRs, HTTP links, extra path segments, and malformed URLs.
+ */
+export function parseTrackerQrOrLink(raw: string): ParsedIdentityScan {
+  const text = raw.trim();
+  if (!text) {
+    return { kind: 'invalid', message: 'Enter a @handle, 8-digit ID, or Tracker link.' };
+  }
+  if (/^upi:\/\//i.test(text) || /pa=[a-z0-9.\-_]+@[a-z0-9]+/i.test(text)) {
+    return {
+      kind: 'upi_rejected',
+      message: 'UPI payment QRs cannot be added as Tracker friends.',
+    };
+  }
+
+  if (/^http:\/\//i.test(text)) {
+    return { kind: 'invalid', message: 'Profile links must use HTTPS.' };
+  }
+
+  if (/^https:\/\//i.test(text) || /^tracker:\/\//i.test(text)) {
+    const httpsMatch = text.match(/^https:\/\/(?:www\.)?tracker\.app\/u\/([^/?#]+)(?:[?#].*)?$/i);
+    const appMatch = text.match(/^tracker:\/\/u\/([^/?#]+)(?:[?#].*)?$/i);
+    const rawSeg = httpsMatch?.[1] ?? appMatch?.[1];
+    if (!rawSeg) {
+      return { kind: 'invalid', message: 'Invalid Tracker profile URL or path.' };
+    }
+    let decoded = '';
+    try {
+      decoded = decodeURIComponent(rawSeg).trim();
+    } catch {
+      return { kind: 'invalid', message: 'Malformed encoding in Tracker profile link.' };
+    }
+    if (!decoded || decoded.includes('/')) {
+      return { kind: 'invalid', message: 'Invalid handle or code in Tracker profile link.' };
+    }
+    return parseIdentityToken(decoded);
+  }
+
+  return parseIdentityToken(text);
 }
 
 export function buildShareInviteMessage(input: {

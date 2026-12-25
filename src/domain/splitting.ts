@@ -66,24 +66,45 @@ export function calculateSplitBreakdown(params: {
     throw new Error('Select at least one participant.');
   }
 
+  if (
+    params.method !== 'equal' &&
+    params.method !== 'exact' &&
+    params.method !== 'percentage' &&
+    params.method !== 'shares'
+  ) {
+    throw new Error(`Unsupported split method: ${String(params.method)}.`);
+  }
+
+  for (const p of params.participants) {
+    if (p.value !== undefined && (!Number.isFinite(p.value) || p.value < 0)) {
+      throw new Error(`Split value for ${p.name} cannot be negative.`);
+    }
+  }
+
   let shares: number[] = [];
   if (params.method === 'equal') {
     shares = splitEqualPaise(totalPaise, params.participants.length);
   } else if (params.method === 'exact') {
-    shares = params.participants.map((p) => Math.max(0, Math.round(p.value ?? 0)));
+    shares = params.participants.map((p) => {
+      const raw = Number(p.value ?? 0);
+      if (Math.abs(raw - Math.round(raw)) > 1e-6) {
+        throw new Error(`Exact share for ${p.name} must be an integer paise amount.`);
+      }
+      return Math.round(raw);
+    });
     const exactSum = shares.reduce((a, b) => a + b, 0);
     if (exactSum !== totalPaise) {
       throw new Error(`Exact shares (${exactSum}) must equal total (${totalPaise}).`);
     }
   } else if (params.method === 'percentage') {
-    const pcts = params.participants.map((p) => Math.max(0, Number(p.value ?? 0)));
+    const pcts = params.participants.map((p) => Number(p.value ?? 0));
     const pctSum = Math.round(pcts.reduce((a, b) => a + b, 0) * 100) / 100;
     if (Math.abs(pctSum - 100) > 0.01) {
       throw new Error(`Percentages must total 100% (currently ${pctSum}%).`);
     }
     shares = splitWeightedPaise(totalPaise, pcts);
   } else {
-    const weights = params.participants.map((p) => Math.max(0, Number(p.value ?? 0)));
+    const weights = params.participants.map((p) => Number(p.value ?? 0));
     const weightSum = weights.reduce((a, b) => a + b, 0);
     if (weightSum <= 0) {
       throw new Error('Shares must be greater than 0.');

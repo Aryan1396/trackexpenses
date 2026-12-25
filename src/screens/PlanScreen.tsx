@@ -32,6 +32,8 @@ interface PlanScreenProps {
   goals: SavingsGoal[];
   bills: RecurringBill[];
   transactions: Transaction[];
+  monthlyBudget?: number;
+  availableCashPaise?: number;
   onSaveSalaryPlan: (input: {
     workspaceId: number;
     takeHomeRupees: number;
@@ -66,6 +68,8 @@ export function PlanScreen({
   goals,
   bills,
   transactions,
+  monthlyBudget = 0,
+  availableCashPaise,
   onSaveSalaryPlan,
   onAddGoal,
   onContributeGoal,
@@ -80,7 +84,7 @@ export function PlanScreen({
   const [takeHomeText, setTakeHomeText] = useState(
     salaryPlan && salaryPlan.takeHomePaise > 0
       ? String(fromPaise(salaryPlan.takeHomePaise))
-      : '50000'
+      : ''
   );
   const [paydayText, setPaydayText] = useState(String(salaryPlan?.paydayDay ?? 1));
   const [templateId, setTemplateId] = useState<BudgetTemplateId>(
@@ -132,9 +136,11 @@ export function PlanScreen({
         savingsPct: salaryPlan?.savingsPct ?? 20,
         unpaidBillsPaise,
         spentThisCyclePaise,
+        monthlyBudgetPaise: monthlyBudget > 0 ? toPaise(monthlyBudget) : undefined,
+        availableCashAfterReservesPaise: availableCashPaise,
         now,
       }),
-    [salaryPlan, unpaidBillsPaise, spentThisCyclePaise, now]
+    [salaryPlan, unpaidBillsPaise, spentThisCyclePaise, monthlyBudget, availableCashPaise, now]
   );
 
   const handleSavePlan = async () => {
@@ -201,10 +207,16 @@ export function PlanScreen({
             <Text style={[styles.heroAmount, { color: theme.heroText }]}>
               {formatPaise(safeStats.safeToSpendPaise, currency)}
             </Text>
-            <Text style={[styles.heroSubline, { color: theme.heroSub }]}>
-              {formatPaise(safeStats.dailySafePaise, currency)}/day •{' '}
-              {safeStats.daysUntilPayday} days until payday
-            </Text>
+            {safeStats.shortfallPaise > 0 ? (
+              <Text style={[styles.heroSubline, { color: '#FFA6A8' }]}>
+                Budget shortfall {formatPaise(safeStats.shortfallPaise, currency)} • Daily allowance {formatPaise(0, currency)}
+              </Text>
+            ) : (
+              <Text style={[styles.heroSubline, { color: theme.heroSub }]}>
+                {formatPaise(safeStats.dailySafePaise, currency)}/day •{' '}
+                {safeStats.daysUntilPayday} days until payday
+              </Text>
+            )}
 
             <View style={[styles.allocGrid, { borderTopColor: theme.heroDivider }]}>
               <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>

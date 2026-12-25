@@ -554,29 +554,42 @@ export function HomeScreen({
         )}
 
         {/* Available Cash / Accounts Summary */}
-        {accounts.length > 0 && (
-          <Pressable
-            onPress={onOpenAccounts}
-            style={[
-              styles.pendingBanner,
-              { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-            ]}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <Ionicons name="wallet-outline" size={18} color={theme.mainComp} />
-              <Text style={[styles.pendingBannerText, { color: theme.textPrimary }]}>
-                Available cash ({accounts.length}) •{' '}
-                {hideBalance
-                  ? `${currency} ••••`
-                  : formatPaise(
-                      accounts.reduce((s, a) => s + a.currentBalancePaise, 0),
-                      currency
-                    )}
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
-          </Pressable>
-        )}
+        {accounts.length > 0 && (() => {
+          const liquidAccounts = accounts.filter((a) => !a.isArchived && a.kind !== 'credit_card');
+          const cardAccounts = accounts.filter((a) => !a.isArchived && a.kind === 'credit_card');
+          const liquidCashPaise = liquidAccounts.reduce((s, a) => s + a.currentBalancePaise, 0);
+          const availableCashPaise = Math.max(0, liquidCashPaise - blockedMandatePaise);
+          const cardDuePaise = cardAccounts.reduce(
+            (s, a) => s + Math.max(0, -a.currentBalancePaise),
+            0
+          );
+          return (
+            <Pressable
+              onPress={onOpenAccounts}
+              style={[
+                styles.pendingBanner,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <Ionicons name="wallet-outline" size={18} color={theme.mainComp} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.pendingBannerText, { color: theme.textPrimary }]}>
+                    Available cash •{' '}
+                    {hideBalance ? `${currency} ••••` : formatPaise(availableCashPaise, currency)}
+                  </Text>
+                  {cardDuePaise > 0 && !hideBalance && (
+                    <Text style={{ fontSize: 11, fontFamily: FONTS.medium, color: theme.expense }}>
+                      Card due: {formatPaise(cardDuePaise, currency)} • After card:{' '}
+                      {formatPaise(Math.max(0, availableCashPaise - cardDuePaise), currency)}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
+            </Pressable>
+          );
+        })()}
 
         {/* Invested at Cost Summary (hidden until relevant) */}
         {(investedCostPaise > 0 || blockedMandatePaise > 0) && (

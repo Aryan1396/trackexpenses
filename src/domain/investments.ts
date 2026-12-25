@@ -170,10 +170,10 @@ export function summarizePortfolio(input: {
     (sum, lot) => sum + (lot.remainingUnits > 0 ? Math.round(lot.remainingCostPaise) : 0),
     0
   );
-  const activeUnits = input.lots.reduce(
-    (sum, lot) => sum + Math.max(0, Math.round(lot.remainingUnits)),
-    0
-  );
+  const activeUnits =
+    Math.round(
+      input.lots.reduce((sum, lot) => sum + Math.max(0, lot.remainingUnits), 0) * 10000
+    ) / 10000;
   const activeBlockedPaise = input.mandates.reduce(
     (sum, m) => sum + (m.status === 'blocked' ? Math.round(m.blockedPaise) : 0),
     0

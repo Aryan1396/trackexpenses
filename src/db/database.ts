@@ -756,13 +756,22 @@ export async function addTransaction(input: {
   accountId?: number | null;
   workspaceId?: number;
   entryKind?: EntryKind;
+  refundOfTransactionId?: number | null;
 }): Promise<void> {
+  assertExactRupeesPrecision(input.amount, 'Transaction amount');
+  if (input.amount <= 0) {
+    throw new Error('Transaction amount must be greater than 0.');
+  }
   const db = await getDb();
   const dateStr = input.date || formatDate(new Date());
+  assertValidCalendarDate(dateStr);
   const createdAt = input.createdAt || new Date().toISOString();
   const amountPaise = toPaise(input.amount);
   const cleanAmount = fromPaise(amountPaise);
   const kind: EntryKind = input.entryKind ?? (input.type === 'income' ? 'income' : 'expense');
+  if (kind === 'refund' && !input.refundOfTransactionId) {
+    throw new Error('Refund must link to an original purchase.');
+  }
 
   await db.withTransactionAsync(async () => {
     const defaults = await ensureDefaultWorkspaceAndAccounts(db);
@@ -770,7 +779,7 @@ export async function addTransaction(input: {
     const accountId = await resolveDefaultAccountId(db, workspaceId, input.paymentMode, input.accountId);
 
     const res = await db.runAsync(
-      'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO transactions (amount, amount_paise, type, entry_kind, workspace_id, account_id, category_id, payment_mode, note, date, created_at, refund_of_transaction_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         cleanAmount,
         amountPaise,
@@ -783,6 +792,7 @@ export async function addTransaction(input: {
         input.note.trim(),
         dateStr,
         createdAt,
+        input.refundOfTransactionId ?? null,
       ]
     );
     const txnId = res.lastInsertRowId;
@@ -951,10 +961,6 @@ export async function updateTransaction(
     );
 
     await db.runAsync(
-      'UPDATE transactions SET refund_of_transaction_id = NULL WHERE refund_of_transaction_id = ?',
-      [id]
-    );
-    await db.runAsync(
       'DELETE FROM ledger_postings WHERE entry_id IN (SELECT id FROM ledger_entries WHERE transaction_id = ?)',
       [id]
     );
@@ -1049,28 +1055,17 @@ export async function deleteTransaction(id: number): Promise<void> {
         );
         const currentNet = person?.net_balance_paise ?? 0;
         const alreadyRepaidPaise = Math.max(0, k.amount_paise - currentNet);
+        if (alreadyRepaidPaise > 0) {
+          throw new Error(
+            'Cannot delete a partially repaid split expense. Reconcile or reverse repayments first.'
+          );
+        }
+      }
+      for (const k of linkedKhata) {
         await db.runAsync(
           'UPDATE khata_people SET net_balance_paise = net_balance_paise - ? WHERE id = ?',
           [k.amount_paise, k.person_id]
         );
-        if (alreadyRepaidPaise > 0) {
-          await db.runAsync(
-            'INSERT INTO audit_log (workspace_id, entity_type, entity_id, action, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-            [
-              existing.workspace_id ?? 1,
-              'split_reconciliation',
-              splitId,
-              'reconciled_partial_repayment',
-              JSON.stringify({
-                personId: k.person_id,
-                reversedSharePaise: k.amount_paise,
-                alreadyRepaidPaise,
-                resultingNetBalancePaise: currentNet - k.amount_paise,
-              }),
-              new Date().toISOString(),
-            ]
-          );
-        }
       }
       await db.runAsync('DELETE FROM khata_entries WHERE split_expense_id = ?', [splitId]);
       await db.runAsync(
@@ -3170,12 +3165,74 @@ export async function importBusinessPartiesAtomic(
   return newRows.length;
 }
 
+function assertExactRupeesPrecision(amount: number, label = 'Amount'): void {
+  if (!Number.isFinite(amount)) {
+    throw new Error(`${label} must be a valid number.`);
+  }
+  const scaled = amount * 100;
+  if (Math.abs(scaled - Math.round(scaled)) > 1e-6) {
+    throw new Error(`${label} cannot have fractional paise (more than 2 decimal places).`);
+  }
+}
+
+function assertValidCalendarDate(dateStr: string): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    throw new Error(`Invalid date format "${dateStr}". Expected YYYY-MM-DD.`);
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
+    throw new Error(`Invalid calendar date "${dateStr}".`);
+  }
+}
+
+export function canonicalizeBroker(raw?: string): string {
+  const cleaned = (raw ?? 'Groww').trim();
+  if (!cleaned) return 'Groww';
+  const lower = cleaned.toLowerCase();
+  if (lower === 'groww') return 'Groww';
+  if (lower === 'zerodha') return 'Zerodha';
+  if (lower === 'upstox') return 'Upstox';
+  if (lower === 'angel one' || lower === 'angel') return 'Angel One';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+async function assertValidFundingAccount(
+  db: SQLite.SQLiteDatabase,
+  workspaceId: number,
+  accountId: number | null | undefined,
+  allowedKinds: Account['kind'][] = ['bank', 'savings', 'current', 'wallet']
+): Promise<number> {
+  if (!accountId || !Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error('Select a valid funding bank account.');
+  }
+  const row = await db.getFirstAsync<{
+    id: number;
+    workspace_id: number;
+    kind: Account['kind'];
+    is_archived: number;
+  }>('SELECT id, workspace_id, kind, is_archived FROM accounts WHERE id = ?', [accountId]);
+  if (!row) {
+    throw new Error('Funding account does not exist.');
+  }
+  if (row.workspace_id !== workspaceId) {
+    throw new Error('Funding account belongs to a different workspace.');
+  }
+  if (row.is_archived === 1) {
+    throw new Error('Funding account is archived.');
+  }
+  if (!allowedKinds.includes(row.kind)) {
+    throw new Error(`Account type "${row.kind}" cannot be used for this operation.`);
+  }
+  return row.id;
+}
+
 async function getBrokerCashBalancePaiseTx(
   db: SQLite.SQLiteDatabase,
   workspaceId: number,
   broker?: string
 ): Promise<number> {
-  const cleanBroker = broker?.trim();
+  const cleanBroker = broker ? canonicalizeBroker(broker) : '';
   const row = cleanBroker
     ? await db.getFirstAsync<{ bal: number }>(
         `SELECT COALESCE(SUM(
@@ -3211,12 +3268,13 @@ async function getBrokerCashByBrokerTx(
         WHEN direction IN ('withdraw', 'buy_debit') THEN -amount_paise
         ELSE 0
       END
-    ), 0) AS bal FROM broker_cash_events WHERE workspace_id = ? GROUP BY broker`,
+    ), 0) AS bal FROM broker_cash_events WHERE workspace_id = ? GROUP BY LOWER(broker)`,
     [workspaceId]
   );
   const map: Record<string, number> = {};
   for (const r of rows) {
-    map[r.broker] = Math.max(0, r.bal ?? 0);
+    const key = canonicalizeBroker(r.broker);
+    map[key] = (map[key] ?? 0) + Math.max(0, r.bal ?? 0);
   }
   return map;
 }
@@ -3300,18 +3358,22 @@ export async function applyIpoMandate(input: {
   accountId: number | null;
   blockedRupees: number;
 }): Promise<void> {
+  assertExactRupeesPrecision(input.blockedRupees, 'Blocked IPO amount');
   const blockedPaise = toPaise(input.blockedRupees);
   if (blockedPaise <= 0) throw new Error('Blocked IPO amount must be greater than 0.');
   const symbol = input.symbol.trim().toUpperCase();
   if (!symbol) throw new Error('IPO symbol is required.');
-  const broker = (input.broker ?? 'Groww').trim() || 'Groww';
+  const broker = canonicalizeBroker(input.broker);
   const db = await getDb();
   const now = new Date().toISOString();
 
-  await db.runAsync(
-    'INSERT INTO investment_mandates (workspace_id, symbol, broker, account_id, blocked_paise, allotted_paise, units_allotted, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)',
-    [input.workspaceId, symbol, broker, input.accountId, blockedPaise, 'blocked', now, now]
-  );
+  await db.withTransactionAsync(async () => {
+    const accountId = await assertValidFundingAccount(db, input.workspaceId, input.accountId);
+    await db.runAsync(
+      'INSERT INTO investment_mandates (workspace_id, symbol, broker, account_id, blocked_paise, allotted_paise, units_allotted, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)',
+      [input.workspaceId, symbol, broker, accountId, blockedPaise, 'blocked', now, now]
+    );
+  });
 }
 
 export async function updateIpoAllotment(input: {
@@ -3324,7 +3386,11 @@ export async function updateIpoAllotment(input: {
   const db = await getDb();
   const now = new Date().toISOString();
   const tradeDate = input.tradeDate ?? now.slice(0, 10);
+  assertValidCalendarDate(tradeDate);
   const action = input.action ?? 'allot';
+  if (action === 'allot') {
+    assertExactRupeesPrecision(input.allottedRupees, 'Allotted amount');
+  }
   const allottedPaise = toPaise(input.allottedRupees);
   const units = Math.round(input.unitsAllotted * 10000) / 10000;
 
@@ -3355,24 +3421,23 @@ export async function updateIpoAllotment(input: {
       throw new Error('Allotted amount cannot exceed blocked mandate amount.');
     }
 
-    if (m.account_id) {
-      await writeBalancedJournalForTxn(db, {
-        workspaceId: m.workspace_id,
-        transactionId: null,
-        kind: 'investment_purchase',
-        amountPaise: allottedPaise,
-        accountId: m.account_id,
-        note: `IPO Allotment: ${m.symbol} (${units} units)`,
-        date: tradeDate,
-        createdAt: now,
-        idempotencyKey: `inv-ipo-${m.id}`,
-      });
-      await recalculateAllAccountBalances(db);
-    }
+    const validAccountId = await assertValidFundingAccount(db, m.workspace_id, m.account_id);
+    await writeBalancedJournalForTxn(db, {
+      workspaceId: m.workspace_id,
+      transactionId: null,
+      kind: 'investment_purchase',
+      amountPaise: allottedPaise,
+      accountId: validAccountId,
+      note: `IPO Allotment: ${m.symbol} (${units} units)`,
+      date: tradeDate,
+      createdAt: now,
+      idempotencyKey: `inv-ipo-${m.id}`,
+    });
+    await recalculateAllAccountBalances(db);
 
     await db.runAsync(
       'INSERT INTO investment_lots (workspace_id, symbol, broker, origin, total_units, remaining_units, total_cost_paise, remaining_cost_paise, fees_paise, trade_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)',
-      [m.workspace_id, m.symbol, m.broker, 'ipo', units, units, allottedPaise, allottedPaise, tradeDate, now]
+      [m.workspace_id, m.symbol, canonicalizeBroker(m.broker), 'ipo', units, units, allottedPaise, allottedPaise, tradeDate, now]
     );
 
     await db.runAsync(
@@ -3393,21 +3458,30 @@ export async function buyInvestmentLot(input: {
   accountId?: number | null;
   tradeDate?: string;
 }): Promise<void> {
+  if (input.fundingSource !== 'bank' && input.fundingSource !== 'broker_cash') {
+    throw new Error('Invalid investment funding source.');
+  }
   const symbol = input.symbol.trim().toUpperCase();
   if (!symbol) throw new Error('Instrument symbol is required.');
   const units = Math.round(input.units * 10000) / 10000;
   if (!Number.isFinite(units) || units <= 0) throw new Error('Units must be greater than 0.');
+  assertExactRupeesPrecision(input.totalCostRupees, 'Purchase price');
+  const feesRupees = input.feesRupees ?? 0;
+  assertExactRupeesPrecision(feesRupees, 'Brokerage/fees');
+  if (feesRupees < 0) throw new Error('Brokerage/fees cannot be negative.');
   const costPaise = toPaise(input.totalCostRupees);
-  const feesPaise = toPaise(input.feesRupees ?? 0);
+  if (costPaise <= 0) throw new Error('Purchase price must be greater than 0.');
+  const feesPaise = toPaise(feesRupees);
   const totalOutflow = costPaise + feesPaise;
-  if (totalOutflow <= 0) throw new Error('Purchase cost must be greater than 0.');
 
-  const broker = (input.broker ?? 'Groww').trim() || 'Groww';
+  const broker = canonicalizeBroker(input.broker);
   const db = await getDb();
   const now = new Date().toISOString();
   const tradeDate = input.tradeDate ?? now.slice(0, 10);
+  assertValidCalendarDate(tradeDate);
 
   await db.withTransactionAsync(async () => {
+    let validAccountId: number | null = null;
     if (input.fundingSource === 'broker_cash') {
       const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId, broker);
       if (avail < totalOutflow) {
@@ -3417,6 +3491,8 @@ export async function buyInvestmentLot(input: {
         'INSERT INTO broker_cash_events (workspace_id, broker, direction, amount_paise, account_id, note, date, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)',
         [input.workspaceId, broker, 'buy_debit', totalOutflow, `Buy ${units} ${symbol}`, tradeDate, now]
       );
+    } else {
+      validAccountId = await assertValidFundingAccount(db, input.workspaceId, input.accountId);
     }
 
     const lotRes = await db.runAsync(
@@ -3424,13 +3500,13 @@ export async function buyInvestmentLot(input: {
       [input.workspaceId, symbol, broker, 'market', units, units, totalOutflow, totalOutflow, feesPaise, tradeDate, now]
     );
 
-    if (input.fundingSource === 'bank' && input.accountId) {
+    if (input.fundingSource === 'bank' && validAccountId) {
       await writeBalancedJournalForTxn(db, {
         workspaceId: input.workspaceId,
         transactionId: null,
         kind: 'investment_purchase',
         amountPaise: totalOutflow,
-        accountId: input.accountId,
+        accountId: validAccountId,
         note: `Buy ${units} ${symbol} (${broker})`,
         date: tradeDate,
         createdAt: now,
@@ -3451,28 +3527,36 @@ export async function sellInvestmentUnits(input: {
   tradeDate?: string;
 }): Promise<void> {
   const symbol = input.symbol.trim().toUpperCase();
-  const brokerFilter = input.broker?.trim();
+  const brokerFilter = input.broker ? canonicalizeBroker(input.broker) : '';
+  assertExactRupeesPrecision(input.grossProceedsRupees, 'Gross sale proceeds');
+  const sellFeesRupees = input.sellFeesRupees ?? 0;
+  assertExactRupeesPrecision(sellFeesRupees, 'Sell fees');
+  if (sellFeesRupees < 0) throw new Error('Sell fees cannot be negative.');
   const grossPaise = toPaise(input.grossProceedsRupees);
-  const feesPaise = toPaise(input.sellFeesRupees ?? 0);
+  const feesPaise = toPaise(sellFeesRupees);
+  if (feesPaise > grossPaise) {
+    throw new Error('Sell fees cannot exceed gross sale proceeds.');
+  }
   const db = await getDb();
   const now = new Date().toISOString();
   const tradeDate = input.tradeDate ?? now.slice(0, 10);
+  assertValidCalendarDate(tradeDate);
 
   await db.withTransactionAsync(async () => {
     const rows = brokerFilter
       ? await db.getAllAsync<any>(
-          'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND LOWER(broker) = LOWER(?) AND remaining_units > 0 ORDER BY trade_date ASC, id ASC',
-          [input.workspaceId, symbol, brokerFilter]
+          'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND LOWER(broker) = LOWER(?) AND remaining_units > 0 AND trade_date <= ? ORDER BY trade_date ASC, id ASC',
+          [input.workspaceId, symbol, brokerFilter, tradeDate]
         )
       : await db.getAllAsync<any>(
-          'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND remaining_units > 0 ORDER BY trade_date ASC, id ASC',
-          [input.workspaceId, symbol]
+          'SELECT * FROM investment_lots WHERE workspace_id = ? AND symbol = ? AND remaining_units > 0 AND trade_date <= ? ORDER BY trade_date ASC, id ASC',
+          [input.workspaceId, symbol, tradeDate]
         );
     const lots: InvestmentLot[] = rows.map((r) => ({
       id: r.id,
       workspaceId: r.workspace_id,
       symbol: r.symbol,
-      broker: r.broker,
+      broker: canonicalizeBroker(r.broker),
       origin: r.origin,
       totalUnits: r.total_units,
       remainingUnits: r.remaining_units,
@@ -3486,7 +3570,7 @@ export async function sellInvestmentUnits(input: {
     const sale = calculateLotDisposal({
       lots,
       symbol,
-      broker: brokerFilter,
+      broker: brokerFilter || undefined,
       unitsToSell: input.unitsToSell,
       grossProceedsPaise: grossPaise,
       sellFeesPaise: feesPaise,
@@ -3544,14 +3628,16 @@ export async function transferBrokerCash(input: {
   broker?: string;
   note?: string;
 }): Promise<void> {
+  assertExactRupeesPrecision(input.amountRupees, 'Transfer amount');
   const amountPaise = toPaise(input.amountRupees);
   if (amountPaise <= 0) throw new Error('Transfer amount must be greater than 0.');
-  const broker = (input.broker ?? 'Groww').trim() || 'Groww';
+  const broker = canonicalizeBroker(input.broker);
   const db = await getDb();
   const now = new Date().toISOString();
   const date = now.slice(0, 10);
 
   await db.withTransactionAsync(async () => {
+    const validAccountId = await assertValidFundingAccount(db, input.workspaceId, input.accountId);
     if (input.direction === 'withdraw') {
       const avail = await getBrokerCashBalancePaiseTx(db, input.workspaceId, broker);
       if (avail < amountPaise) {
@@ -3566,7 +3652,7 @@ export async function transferBrokerCash(input: {
         broker,
         input.direction,
         amountPaise,
-        input.accountId,
+        validAccountId,
         (input.note ?? '').trim() || (input.direction === 'deposit' ? `Bank → ${broker}` : `${broker} → Bank`),
         date,
         now,
@@ -3578,7 +3664,7 @@ export async function transferBrokerCash(input: {
       transactionId: null,
       kind: input.direction === 'deposit' ? 'investment_purchase' : 'investment_withdrawal',
       amountPaise,
-      accountId: input.accountId,
+      accountId: validAccountId,
       note: input.direction === 'deposit' ? `Deposit to ${broker}` : `Withdraw from ${broker}`,
       date,
       createdAt: now,

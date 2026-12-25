@@ -408,7 +408,7 @@ export function InvestmentsScreen({
             />
             <TextInput
               value={ipoAmount}
-              onChangeText={(t) => setIpoAmount(sanitizeAmountInput(t))}
+              onChangeText={setIpoAmount}
               keyboardType="numeric"
               placeholder={`Blocked amount (${currency})`}
               placeholderTextColor={theme.textSecondary}
@@ -483,7 +483,7 @@ export function InvestmentsScreen({
             </Text>
             <TextInput
               value={allotAmount}
-              onChangeText={(t) => setAllotAmount(sanitizeAmountInput(t))}
+              onChangeText={setAllotAmount}
               keyboardType="numeric"
               placeholder={`Allotted amount (${currency})`}
               placeholderTextColor={theme.textSecondary}
@@ -491,7 +491,7 @@ export function InvestmentsScreen({
             />
             <TextInput
               value={allotUnits}
-              onChangeText={(t) => setAllotUnits(sanitizeAmountInput(t))}
+              onChangeText={setAllotUnits}
               keyboardType="decimal-pad"
               placeholder="Allotted units (e.g. 38)"
               placeholderTextColor={theme.textSecondary}
@@ -604,7 +604,7 @@ export function InvestmentsScreen({
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TextInput
                 value={buyUnits}
-                onChangeText={(t) => setBuyUnits(sanitizeAmountInput(t))}
+                onChangeText={setBuyUnits}
                 keyboardType="decimal-pad"
                 placeholder="Units"
                 placeholderTextColor={theme.textSecondary}
@@ -612,7 +612,7 @@ export function InvestmentsScreen({
               />
               <TextInput
                 value={buyCost}
-                onChangeText={(t) => setBuyCost(sanitizeAmountInput(t))}
+                onChangeText={setBuyCost}
                 keyboardType="numeric"
                 placeholder={`Total (${currency})`}
                 placeholderTextColor={theme.textSecondary}
@@ -621,7 +621,7 @@ export function InvestmentsScreen({
             </View>
             <TextInput
               value={buyFees}
-              onChangeText={(t) => setBuyFees(sanitizeAmountInput(t))}
+              onChangeText={setBuyFees}
               keyboardType="numeric"
               placeholder={`Brokerage & taxes (${currency}, optional)`}
               placeholderTextColor={theme.textSecondary}
@@ -714,7 +714,7 @@ export function InvestmentsScreen({
             )}
             <TextInput
               value={sellUnits}
-              onChangeText={(t) => setSellUnits(sanitizeAmountInput(t))}
+              onChangeText={setSellUnits}
               keyboardType="decimal-pad"
               placeholder="Units to sell"
               placeholderTextColor={theme.textSecondary}
@@ -722,7 +722,7 @@ export function InvestmentsScreen({
             />
             <TextInput
               value={sellProceeds}
-              onChangeText={(t) => setSellProceeds(sanitizeAmountInput(t))}
+              onChangeText={setSellProceeds}
               keyboardType="numeric"
               placeholder={`Gross sale proceeds (${currency})`}
               placeholderTextColor={theme.textSecondary}
@@ -730,7 +730,7 @@ export function InvestmentsScreen({
             />
             <TextInput
               value={sellFees}
-              onChangeText={(t) => setSellFees(sanitizeAmountInput(t))}
+              onChangeText={setSellFees}
               keyboardType="numeric"
               placeholder={`Sell fees / STT (${currency}, optional)`}
               placeholderTextColor={theme.textSecondary}
@@ -813,7 +813,7 @@ export function InvestmentsScreen({
             </ScrollView>
             <TextInput
               value={cashAmt}
-              onChangeText={(t) => setCashAmt(sanitizeAmountInput(t))}
+              onChangeText={setCashAmt}
               keyboardType="numeric"
               placeholder={`Amount (${currency})`}
               placeholderTextColor={theme.textSecondary}

@@ -848,4 +848,66 @@ test('Regression: Broker-separated FIFO disposal and malformed profile URL handl
 
   assert.equal(parseTrackerQrOrLink('https://tracker.app/u/%E0%A4%A').kind, 'invalid');
   assert.equal(parseTrackerQrOrLink('https://evil.com/u/@aryan').kind, 'invalid');
+  assert.equal(parseTrackerQrOrLink('http://tracker.app/u/@aryan').kind, 'invalid');
+  assert.equal(parseTrackerQrOrLink('https://tracker.app/u/@aryan/extra').kind, 'invalid');
+});
+
+test('Regression: Safe-to-spend caps at monthly budget and reports shortfall instead of negative', () => {
+  const capped = calculateSafeToSpend({
+    takeHomePaise: 2000000, // ₹20,000
+    paydayDay: 1,
+    needsPct: 50,
+    wantsPct: 30,
+    savingsPct: 20, // ₹4,000 savings -> ₹16,000 salary remaining
+    unpaidBillsPaise: 0,
+    spentThisCyclePaise: 0,
+    monthlyBudgetPaise: 500000, // ₹5,000 monthly budget
+    now: new Date(2026, 11, 10),
+  });
+  assert.equal(capped.safeToSpendPaise, 500000);
+  assert.equal(capped.shortfallPaise, 0);
+
+  const overspent = calculateSafeToSpend({
+    takeHomePaise: 2000000,
+    paydayDay: 1,
+    needsPct: 50,
+    wantsPct: 30,
+    savingsPct: 20,
+    unpaidBillsPaise: 0,
+    spentThisCyclePaise: 700000, // ₹7,000 spent against ₹5,000 budget
+    monthlyBudgetPaise: 500000,
+    now: new Date(2026, 11, 10),
+  });
+  assert.equal(overspent.safeToSpendPaise, 0);
+  assert.equal(overspent.shortfallPaise, 200000);
+});
+
+test('Regression: Fractional investment units and split negative/unknown method rejection', () => {
+  const summary = summarizePortfolio({
+    lots: [
+      { id: 1, symbol: 'GOLD', broker: 'Groww', origin: 'market', totalUnits: 0.4, remainingUnits: 0.4, totalCostPaise: 250000, remainingCostPaise: 250000, feesPaise: 0, tradeDate: '2026-12-01' },
+    ],
+    mandates: [],
+    disposals: [],
+    brokerCashPaise: 0,
+  });
+  assert.equal(summary.activeUnits, 0.4);
+
+  assert.throws(() =>
+    calculateSplitBreakdown({
+      totalPaise: 10000,
+      method: 'exact',
+      participants: [
+        { participantId: 'you', name: 'You', isYou: true, value: -100 },
+        { participantId: 'person:1', name: 'Rahul', isYou: false, value: 10100 },
+      ],
+    })
+  );
+  assert.throws(() =>
+    calculateSplitBreakdown({
+      totalPaise: 10000,
+      method: 'bogus' as any,
+      participants: [{ participantId: 'you', name: 'You', isYou: true }],
+    })
+  );
 });
