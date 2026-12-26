@@ -239,3 +239,57 @@ export function matchDebitToPlannedBill<
   const exactMatches = unpaid.filter((b) => b.amountPaise === params.amountPaise);
   return exactMatches.length === 1 ? exactMatches[0] : null;
 }
+
+export function isLikelySalaryCredit(credit: {
+  amountPaise: number;
+  merchantHint?: string;
+  note?: string;
+}): boolean {
+  if (credit.amountPaise <= 0) return false;
+  const hay = `${credit.merchantHint ?? ''} ${credit.note ?? ''}`.toLowerCase();
+  if (/(salary|sal\b|payroll|stipend|wages)/i.test(hay)) {
+    return true;
+  }
+  return credit.amountPaise >= 500_000; // ₹5,000+
+}
+
+export function computeEssentialsPersonalSavings(params: {
+  takeHomePaise: number;
+  needsBudgetPaise: number;
+  wantsBudgetPaise: number;
+  savingsTargetPaise: number;
+  bills: Array<{ title: string; amountPaise: number }>;
+}): { essentialsPaise: number; personalPaise: number; savingsPaise: number } {
+  const fixedBillsPaise = params.bills
+    .filter((b) => !isPlannedSavingTitle(b.title))
+    .reduce((s, b) => s + b.amountPaise, 0);
+  const sipBillsPaise = params.bills
+    .filter((b) => isPlannedSavingTitle(b.title))
+    .reduce((s, b) => s + b.amountPaise, 0);
+
+  const essentialsPaise = fixedBillsPaise > 0 ? fixedBillsPaise : params.needsBudgetPaise;
+  const savingsPaise = sipBillsPaise > 0 ? sipBillsPaise : params.savingsTargetPaise;
+  const personalPaise =
+    fixedBillsPaise > 0 || sipBillsPaise > 0
+      ? Math.max(0, params.takeHomePaise - essentialsPaise - savingsPaise)
+      : params.wantsBudgetPaise;
+
+  return { essentialsPaise, personalPaise, savingsPaise };
+}
+
+export function getDueSoonBills<
+  T extends { id: number; title: string; amountPaise: number; dueDay: number; paidCycleKey: string }
+>(bills: T[], cycleKey: string, now = new Date()): Array<T & { dueLabel: 'today' | 'tomorrow' }> {
+  const todayDay = now.getDate();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const tomorrowDay = tomorrow.getDate();
+
+  return bills
+    .filter((b) => b.paidCycleKey !== cycleKey)
+    .map((b) => {
+      if (b.dueDay === todayDay) return { ...b, dueLabel: 'today' as const };
+      if (b.dueDay === tomorrowDay) return { ...b, dueLabel: 'tomorrow' as const };
+      return null;
+    })
+    .filter((x): x is T & { dueLabel: 'today' | 'tomorrow' } => x !== null);
+}

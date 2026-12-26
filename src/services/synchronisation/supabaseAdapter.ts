@@ -120,4 +120,50 @@ export class SupabaseSyncAdapter implements SyncBackendAdapter {
   }
 }
 
+export interface TrackerDirectoryProfile {
+  userHandle: string;
+  publicCode: string;
+  displayName: string;
+}
+
+export async function lookupTrackerIdentity(query: {
+  handle?: string;
+  publicCode?: string;
+}): Promise<TrackerDirectoryProfile | null> {
+  if (!SUPABASE_CONFIG.url || !SUPABASE_CONFIG.publishableKey) return null;
+  const h = (query.handle || '').trim().toLowerCase().replace(/^@+/, '');
+  const c = (query.publicCode || '').replace(/\D+/g, '');
+  if (!h && !c) return null;
+  const filter = h
+    ? `user_handle=eq.${encodeURIComponent(h)}`
+    : `public_code=eq.${encodeURIComponent(c)}`;
+  try {
+    const resp = await fetch(
+      `${SUPABASE_CONFIG.url}/rest/v1/tracker_profiles?select=user_handle,public_code,display_name&${filter}&limit=1`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: SUPABASE_CONFIG.publishableKey,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+    if (!resp.ok) return null;
+    const rows = (await resp.json()) as Array<{
+      user_handle?: string;
+      public_code?: string;
+      display_name?: string;
+    }>;
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const row = rows[0];
+    return {
+      userHandle: row.user_handle || h,
+      publicCode: row.public_code || c,
+      displayName: row.display_name || (row.user_handle ? `@${row.user_handle}` : `ID ${row.public_code}`),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const syncAdapter: SyncBackendAdapter = new SupabaseSyncAdapter();

@@ -3,12 +3,16 @@ import {
   ActivityIndicator,
   Animated,
   AppState,
+  BackHandler,
   DeviceEventEmitter,
   Linking,
+  Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
+  ToastAndroid,
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -38,6 +42,7 @@ import {
   buyInvestmentLot,
   clearAllTransactions,
   contributeToSavingsGoal,
+  convertTransactionToSplit,
   createAccount,
   createSplitGroup,
   deleteTransaction,
@@ -59,7 +64,9 @@ import {
   getTransactions,
   getWorkspaces,
   initDatabase,
+  reconcileAccountBalance,
   recordSplitExpense,
+  resetAllLocalUserData,
   restoreDismissedPendingTransaction,
   saveMerchantRule,
   saveSalaryPlan,
@@ -70,7 +77,13 @@ import {
   updateIpoAllotment,
   updateSettings,
   updateTransaction,
+  upsertDiscoveredAccount,
 } from './src/db/database';
+import {
+  discoverAccountsFromMessages,
+  extractAvailableBalancePaise,
+  extractBankAccountHint,
+} from './src/domain/bankBalanceParser';
 import { resolveAutoCategoryMatch } from './src/utils/categoryMatcher';
 import { generatePublicCode } from './src/domain/identity';
 import { DARK_THEME, LIGHT_THEME } from './src/theme/colors';
@@ -108,7 +121,7 @@ import {
   syncOverlayConfig,
   syncPendingCount,
 } from './src/native/tackerGesture';
-import { autoBackupIfSignedIn, signOutGoogleDrive } from './src/services/googleDriveBackup';
+import { autoBackupIfSignedIn, backupToGoogleDrive, signOutGoogleDrive } from './src/services/googleDriveBackup';
 import { GestureGateScreen } from './src/screens/GestureGateScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { ActivityScreen } from './src/screens/ActivityScreen';
@@ -292,6 +305,24 @@ function TackerAppContent() {
                   createdAt: eventCreatedAt,
                 });
               }
+              // Auto-reconcile confirmed bank balance if Avl Bal is present in SMS
+              try {
+                const wsCfg = await getSettings();
+                const wsId = wsCfg.activeWorkspaceId ?? 1;
+                const combined = `${item.note ?? ''} ${item.merchantHint ?? ''}`;
+                const balPaise = extractAvailableBalancePaise(combined);
+                const bankHint = extractBankAccountHint(combined);
+                if (balPaise !== null && bankHint) {
+                  await upsertDiscoveredAccount({
+                    workspaceId: wsId,
+                    bankName: bankHint.bankName,
+                    maskedLast4: bankHint.maskedLast4,
+                    balancePaise: balPaise,
+                  });
+                }
+              } catch {
+                // Balance reconciliation must never block capture
+              }
               // Auto-track matching planned monthly expense or SIP/saving
               try {
                 const wsCfg = await getSettings();
@@ -452,12 +483,27 @@ function TackerAppContent() {
     await updateSettings(partial);
   };
 
-  const switchTab = (tab: ScreenTab) => {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [pendingSalaryPrefill, setPendingSalaryPrefill] = useState<number | null>(null);
+  const tabHistoryRef = useRef<ScreenTab[]>(['home']);
+  const lastBackPressRef = useRef<number>(0);
+
+  const switchTab = useCallback((tab: ScreenTab, pushHistory = true) => {
     scrollViewRef.current?.scrollTo({ y: 0, animated: false });
     scrollY.setValue(0);
     setIsScrolled(false);
     if (tab !== 'settings') setAutomationOpen(false);
     if (tab === activeTab) return;
+    if (pushHistory) {
+      if (tab === 'home') {
+        tabHistoryRef.current = ['home'];
+      } else {
+        const cur = tabHistoryRef.current;
+        if (cur[cur.length - 1] !== tab) {
+          tabHistoryRef.current = [...cur, tab];
+        }
+      }
+    }
     setActiveTab(tab);
     tabFade.setValue(0.35);
     tabSlide.setValue(10);
@@ -474,7 +520,67 @@ function TackerAppContent() {
         useNativeDriver: true,
       }),
     ]).start();
-  };
+  }, [activeTab, scrollY, tabFade, tabSlide]);
+
+  const goBack = useCallback(() => {
+    if (tabHistoryRef.current.length > 1) {
+      const nextHist = tabHistoryRef.current.slice(0, -1);
+      tabHistoryRef.current = nextHist;
+      const prevTab = nextHist[nextHist.length - 1] ?? 'home';
+      switchTab(prevTab, false);
+      return true;
+    }
+    if (activeTab !== 'home') {
+      tabHistoryRef.current = ['home'];
+      switchTab('home', false);
+      return true;
+    }
+    return false;
+  }, [activeTab, switchTab]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (sidebarOpen) {
+        setSidebarOpen(false);
+        return true;
+      }
+      if (editingTxn) {
+        setEditingTxn(null);
+        return true;
+      }
+      if (newCatVisible) {
+        setNewCatVisible(false);
+        return true;
+      }
+      if (addVisible) {
+        setAddVisible(false);
+        return true;
+      }
+      if (shortcutVisible) {
+        setShortcutVisible(false);
+        return true;
+      }
+      if (goBack()) {
+        return true;
+      }
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        return false; // 2nd back press within 2s exits the app
+      }
+      lastBackPressRef.current = now;
+      ToastAndroid.show('Press back again to exit', ToastAndroid.SHORT);
+      return true;
+    });
+    return () => sub.remove();
+  }, [
+    sidebarOpen,
+    editingTxn,
+    newCatVisible,
+    addVisible,
+    shortcutVisible,
+    goBack,
+  ]);
 
   const confirmDeleteTransaction = (id: number) => {
     const targetTxn = transactions.find((t) => t.id === id);
@@ -642,7 +748,7 @@ function TackerAppContent() {
                 accounts={accounts}
                 theme={theme}
                 currency={settings.currency}
-                onCancel={() => switchTab('home')}
+                onCancel={() => goBack()}
                 onOpenNewCategory={() => setNewCatVisible(true)}
                 onSave={async (data) => {
                   await addTransaction({
@@ -672,6 +778,8 @@ function TackerAppContent() {
                 onSaveMonthlyBudget={async (budget) => {
                   await handleUpdateSettings({ monthlyBudget: budget });
                 }}
+                initialSalaryRupees={pendingSalaryPrefill}
+                onConsumeInitialSalary={() => setPendingSalaryPrefill(null)}
                 availableCashPaise={(() => {
                   const liquid = accounts
                     .filter((a) => !a.isArchived && a.kind !== 'credit_card')
@@ -685,24 +793,29 @@ function TackerAppContent() {
                 onSaveSalaryPlan={async (input) => {
                   await saveSalaryPlan(input);
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
                 onAddGoal={async (input) => {
                   await addSavingsGoal(input);
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
                 onContributeGoal={async (goalId, amt) => {
                   await contributeToSavingsGoal(goalId, amt);
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
                 onAddBill={async (input) => {
                   await addRecurringBill(input);
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
                 onToggleBillPaid={async (billId, cycleKey, markPaid) => {
                   await toggleRecurringBillPaid(billId, cycleKey, markPaid);
                   await refreshData();
+                  autoBackupIfSignedIn();
                 }}
-                onBack={() => switchTab('home')}
+                onBack={() => goBack()}
               />
             </View>
           )}
@@ -720,6 +833,12 @@ function TackerAppContent() {
                 groups={splitGroups}
                 categories={categories}
                 accounts={accounts}
+                recentExpenses={transactions.filter(
+                  (t) =>
+                    t.type === 'expense' &&
+                    !t.splitExpenseId &&
+                    (t.entryKind ?? 'expense') === 'expense'
+                )}
                 onLoadEntries={getKhataEntries}
                 onAddPerson={async (input) => {
                   const p = await addKhataPerson(input);
@@ -741,13 +860,18 @@ function TackerAppContent() {
                   await refreshData();
                   autoBackupIfSignedIn();
                 }}
+                onConvertTransactionToSplit={async (input) => {
+                  await convertTransactionToSplit(input);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
                 onUpdateIdentity={async (idInput) => {
                   await handleUpdateSettings({
                     userHandle: idInput.userHandle,
                     publicCode: idInput.publicCode,
                   });
                 }}
-                onBack={() => switchTab('home')}
+                onBack={() => goBack()}
               />
             </View>
           )}
@@ -772,7 +896,28 @@ function TackerAppContent() {
                   await archiveAccount(accId);
                   await refreshData();
                 }}
-                onBack={() => switchTab('home')}
+                onReconcileBalance={async (input) => {
+                  await reconcileAccountBalance({ ...input, source: 'manual' });
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onScanSmsAccounts={async () => {
+                  await scanRecentPaymentSms().catch(() => 0);
+                  const items = await consumePendingQuickTransactions().catch(() => []);
+                  const discovered = discoverAccountsFromMessages(items);
+                  const wsId = settings.activeWorkspaceId ?? 1;
+                  for (const d of discovered) {
+                    await upsertDiscoveredAccount({
+                      workspaceId: wsId,
+                      bankName: d.bankName,
+                      maskedLast4: d.maskedLast4,
+                      balancePaise: d.balancePaise,
+                    });
+                  }
+                  if (discovered.length > 0) await refreshData();
+                  return discovered.length;
+                }}
+                onBack={() => goBack()}
               />
             </View>
           )}
@@ -813,12 +958,12 @@ function TackerAppContent() {
                   await refreshData();
                   autoBackupIfSignedIn();
                 }}
-                onBack={() => switchTab('home')}
+                onBack={() => goBack()}
               />
             </View>
           )}
 
-          {activeTab === 'activity' && (
+          {(activeTab === 'activity' || activeTab === 'transactions' || activeTab === 'calendar') && (
             <View style={styles.paddedScreen}>
               <ActivityScreen
                 theme={theme}
@@ -827,6 +972,14 @@ function TackerAppContent() {
                 categories={categories}
                 transactions={transactions}
                 pendingCount={pendingTransactions.length}
+                initialSubTab={
+                  activeTab === 'transactions'
+                    ? 'list'
+                    : activeTab === 'calendar'
+                    ? 'calendar'
+                    : 'insights'
+                }
+                hideSubTabs={true}
                 onEditTransaction={setEditingTxn}
                 onDeleteTransaction={confirmDeleteTransaction}
                 onOpenNewCategory={() => setNewCatVisible(true)}
@@ -855,6 +1008,10 @@ function TackerAppContent() {
                   await approvePendingTransaction(pendingId, categoryId, remark, options);
                   await refreshData();
                   autoBackupIfSignedIn();
+                }}
+                onPlanSalary={(salaryRupees) => {
+                  setPendingSalaryPrefill(salaryRupees);
+                  switchTab('plan');
                 }}
                 onDismissPending={async (pendingId) => {
                   await dismissPendingTransaction(pendingId);
@@ -897,12 +1054,15 @@ function TackerAppContent() {
                     autoBackupIfSignedIn();
                   }}
                   onLogout={async () => {
-                    await autoBackupIfSignedIn();
+                    try {
+                      await backupToGoogleDrive();
+                    } catch {
+                      // Guest user or offline: continue logout cleanly
+                    }
                     await signOutGoogleDrive();
-                    await handleUpdateSettings({
-                      gestureEnabled: false,
-                      profileDone: false,
-                    });
+                    await clearAutoTrackCache();
+                    await resetAllLocalUserData();
+                    await refreshData();
                   }}
                 />
               )}
@@ -957,7 +1117,11 @@ function TackerAppContent() {
                     : activeTab === 'split'
                     ? 'Split'
                     : activeTab === 'activity'
-                    ? 'Activity'
+                    ? 'Insights'
+                    : activeTab === 'transactions'
+                    ? 'Transactions'
+                    : activeTab === 'calendar'
+                    ? 'Calendar'
                     : activeTab === 'pending'
                     ? 'Review'
                     : activeTab === 'accounts'
@@ -972,38 +1136,13 @@ function TackerAppContent() {
 
           <View style={styles.headerActions}>
             <Pressable
-              onPress={() => switchTab('settings')}
-              style={[
-                styles.iconBtn,
-                {
-                  backgroundColor:
-                    activeTab === 'settings' ? theme.mainComp : theme.bgCard,
-                  borderColor:
-                    activeTab === 'settings' ? theme.mainComp : theme.border,
-                },
-              ]}
-            >
-              <Ionicons
-                name={activeTab === 'settings' ? 'settings' : 'settings-outline'}
-                size={15}
-                color={
-                  activeTab === 'settings' ? theme.mainCompText : theme.mainComp
-                }
-              />
-            </Pressable>
-
-            <Pressable
-              onPress={toggleTheme}
+              onPress={() => setSidebarOpen(true)}
               style={[
                 styles.iconBtn,
                 { backgroundColor: theme.bgCard, borderColor: theme.border },
               ]}
             >
-              <Ionicons
-                name={settings.themeMode === 'dark' ? 'sunny' : 'moon'}
-                size={15}
-                color={theme.mainComp}
-              />
+              <Ionicons name="menu-outline" size={18} color={theme.mainComp} />
             </Pressable>
           </View>
         </View>
@@ -1223,6 +1362,140 @@ function TackerAppContent() {
         onClose={() => setDialog((d) => ({ ...d, visible: false }))}
       />
 
+      {/* Sidebar Drawer */}
+      <Modal
+        visible={sidebarOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSidebarOpen(false)}
+      >
+        <View style={styles.drawerOverlay}>
+          <View
+            style={[
+              styles.drawerPanel,
+              {
+                backgroundColor: theme.bgCard,
+                borderRightColor: theme.border,
+                paddingTop: insets.top + 16,
+                paddingBottom: Math.max(insets.bottom, 16),
+              },
+            ]}
+          >
+            <View style={[styles.drawerHeader, { borderBottomColor: theme.border }]}>
+              <View style={[styles.brandBadge, { backgroundColor: theme.mainComp }]}>
+                <Text style={[styles.brandBadgeText, { color: theme.mainCompText }]}>
+                  {settings.currency}
+                </Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.brandName, { color: theme.textPrimary }]} numberOfLines={1}>
+                  {settings.userName || 'Tracker'}
+                </Text>
+                <Text style={[styles.brandSub, { color: theme.textSecondary }]} numberOfLines={1}>
+                  {settings.userHandle ? `@${settings.userHandle}` : 'Personal Finance'}
+                </Text>
+              </View>
+              <Pressable onPress={() => setSidebarOpen(false)}>
+                <Ionicons name="close" size={20} color={theme.textSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 8, gap: 4 }}>
+              {(
+                [
+                  { id: 'home', label: 'Home', icon: 'home-outline' },
+                  { id: 'transactions', label: 'Transactions', icon: 'list-outline' },
+                  { id: 'calendar', label: 'Calendar', icon: 'calendar-outline' },
+                  { id: 'activity', label: 'Insights', icon: 'pie-chart-outline' },
+                  { id: 'plan', label: 'My Plan', icon: 'wallet-outline' },
+                  { id: 'split', label: 'Split & Khata', icon: 'people-outline' },
+                  {
+                    id: 'pending',
+                    label:
+                      pendingTransactions.length > 0
+                        ? `Pending (${pendingTransactions.length})`
+                        : 'Pending Approvals',
+                    icon: 'time-outline',
+                  },
+                  { id: 'accounts', label: 'Accounts & Balances', icon: 'card-outline' },
+                  { id: 'investments', label: 'Investments & IPOs', icon: 'trending-up-outline' },
+                ] as Array<{ id: ScreenTab; label: string; icon: keyof typeof Ionicons.glyphMap }>
+              ).map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => {
+                      setSidebarOpen(false);
+                      switchTab(item.id);
+                    }}
+                    style={[
+                      styles.drawerItem,
+                      active && { backgroundColor: `${theme.mainComp}16` },
+                    ]}
+                  >
+                    <Ionicons
+                      name={item.icon}
+                      size={18}
+                      color={active ? theme.mainComp : theme.textSecondary}
+                    />
+                    <Text
+                      style={[
+                        styles.drawerItemText,
+                        { color: active ? theme.mainComp : theme.textPrimary },
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <View style={[styles.drawerFooter, { borderTopColor: theme.border }]}>
+              <Pressable
+                onPress={toggleTheme}
+                style={styles.drawerItem}
+              >
+                <Ionicons
+                  name={settings.themeMode === 'dark' ? 'sunny-outline' : 'moon-outline'}
+                  size={18}
+                  color={theme.mainComp}
+                />
+                <Text style={[styles.drawerItemText, { color: theme.textPrimary }]}>
+                  {settings.themeMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setSidebarOpen(false);
+                  switchTab('settings');
+                }}
+                style={[
+                  styles.drawerItem,
+                  activeTab === 'settings' && { backgroundColor: `${theme.mainComp}16` },
+                ]}
+              >
+                <Ionicons
+                  name="settings-outline"
+                  size={18}
+                  color={activeTab === 'settings' ? theme.mainComp : theme.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.drawerItemText,
+                    { color: activeTab === 'settings' ? theme.mainComp : theme.textPrimary },
+                  ]}
+                >
+                  Settings
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+          <Pressable style={{ flex: 1 }} onPress={() => setSidebarOpen(false)} />
+        </View>
+      </Modal>
+
       <ShortcutPopupModal
         visible={shortcutVisible}
         categories={categories}
@@ -1388,5 +1661,41 @@ const styles = StyleSheet.create({
   floatingBubbleText: {
     fontSize: 18,
     fontFamily: FONTS.extraBold,
+  },
+  drawerOverlay: {
+    flex: 1,
+    flexDirection: 'row',
+    backgroundColor: 'rgba(0,0,0,0.42)',
+  },
+  drawerPanel: {
+    width: 276,
+    height: '100%',
+    borderRightWidth: 1,
+    paddingHorizontal: 14,
+  },
+  drawerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingBottom: 14,
+    marginBottom: 4,
+    borderBottomWidth: 1,
+  },
+  drawerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 14,
+  },
+  drawerItemText: {
+    fontSize: 14,
+    fontFamily: FONTS.bold,
+  },
+  drawerFooter: {
+    borderTopWidth: 1,
+    paddingTop: 8,
+    gap: 2,
   },
 });

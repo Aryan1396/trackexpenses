@@ -38,7 +38,7 @@ import {
   restoreFromGoogleDrive,
   signInGoogleDrive,
 } from '../services/googleDriveBackup';
-import { getSettings } from '../db/database';
+import { getSettings, resetAllLocalUserData } from '../db/database';
 import { formatPublicCode, generatePublicCode, normalizeHandle } from '../domain/identity';
 
 interface GestureGateScreenProps {
@@ -273,6 +273,8 @@ export function GestureGateScreen({
           });
         }
       } else {
+        await resetAllLocalUserData();
+        if (onRestoredFromDrive) await onRestoredFromDrive();
         const first = user.name?.split(' ')[0]?.trim();
         if (first) setUserName(first);
         setIsReturningUser(false);

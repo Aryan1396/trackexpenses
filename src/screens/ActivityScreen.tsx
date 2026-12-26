@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Category, EntryType, Transaction } from '../types';
@@ -20,6 +20,7 @@ interface ActivityScreenProps {
   transactions: Transaction[];
   pendingCount?: number;
   initialSubTab?: ActivitySubTab;
+  hideSubTabs?: boolean;
   onEditTransaction: (txn: Transaction) => void;
   onDeleteTransaction: (id: number) => void;
   onOpenNewCategory: () => void;
@@ -33,13 +34,18 @@ export function ActivityScreen({
   categories,
   transactions,
   pendingCount = 0,
-  initialSubTab = 'list',
+  initialSubTab = 'insights',
+  hideSubTabs = false,
   onEditTransaction,
   onDeleteTransaction,
   onOpenNewCategory,
   onOpenPending,
 }: ActivityScreenProps) {
   const [subTab, setSubTab] = useState<ActivitySubTab>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | EntryType | 'refund'>('all');
 
@@ -74,39 +80,41 @@ export function ActivityScreen({
 
   return (
     <View style={styles.container}>
-      {/* Sub-navigation + Pending / Export controls */}
-      <View style={styles.topRow}>
-        <View style={[styles.segmentBar, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
-          {(
-            [
-              { id: 'list', label: 'Transactions' },
-              { id: 'calendar', label: 'Calendar' },
-              { id: 'insights', label: 'Insights' },
-            ] as Array<{ id: ActivitySubTab; label: string }>
-          ).map((item) => {
-            const active = subTab === item.id;
-            return (
-              <Pressable
-                key={item.id}
-                onPress={() => setSubTab(item.id)}
-                style={[
-                  styles.segmentBtn,
-                  active && { backgroundColor: theme.mainComp },
-                ]}
-              >
-                <Text
+      {/* Sub-navigation (hidden when opened directly from Sidebar or Activity=Insights) */}
+      {!hideSubTabs && (
+        <View style={styles.topRow}>
+          <View style={[styles.segmentBar, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
+            {(
+              [
+                { id: 'list', label: 'Transactions' },
+                { id: 'calendar', label: 'Calendar' },
+                { id: 'insights', label: 'Insights' },
+              ] as Array<{ id: ActivitySubTab; label: string }>
+            ).map((item) => {
+              const active = subTab === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  onPress={() => setSubTab(item.id)}
                   style={[
-                    styles.segmentText,
-                    { color: active ? theme.mainCompText : theme.textSecondary },
+                    styles.segmentBtn,
+                    active && { backgroundColor: theme.mainComp },
                   ]}
                 >
-                  {item.label}
-                </Text>
-              </Pressable>
-            );
-          })}
+                  <Text
+                    style={[
+                      styles.segmentText,
+                      { color: active ? theme.mainCompText : theme.textSecondary },
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-      </View>
+      )}
 
       <View style={styles.utilityRow}>
         {pendingCount > 0 && onOpenPending ? (

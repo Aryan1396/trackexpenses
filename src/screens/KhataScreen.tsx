@@ -10,7 +10,16 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Account, Category, KhataDirection, KhataEntry, KhataPerson, PaymentMode, SplitGroup } from '../types';
+import {
+  Account,
+  Category,
+  KhataDirection,
+  KhataEntry,
+  KhataPerson,
+  PaymentMode,
+  SplitGroup,
+  Transaction,
+} from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatPaise, fromPaise, parseStrictRupeesToPaise, toPaise } from '../domain/money';
@@ -23,6 +32,7 @@ import {
   parseTrackerQrOrLink,
 } from '../domain/identity';
 import { QrMatrixSvg } from '../components/QrMatrixSvg';
+import { lookupTrackerIdentity } from '../services/synchronisation/supabaseAdapter';
 import { formatTime, sanitizeAmountInput } from '../utils/format';
 
 interface KhataScreenProps {
@@ -36,6 +46,7 @@ interface KhataScreenProps {
   groups?: SplitGroup[];
   categories?: Category[];
   accounts?: Account[];
+  recentExpenses?: Transaction[];
   onLoadEntries: (personId: number) => Promise<KhataEntry[]>;
   onAddPerson: (input: {
     workspaceId: number;
@@ -68,6 +79,16 @@ interface KhataScreenProps {
     paymentMode: PaymentMode;
     accountId?: number | null;
   }) => Promise<void>;
+  onConvertTransactionToSplit?: (input: {
+    workspaceId: number;
+    transactionId: number;
+    groupId?: number | null;
+    title?: string;
+    method: SplitMethod;
+    includeYou: boolean;
+    yourValue?: number;
+    participants: Array<{ personId: number; name: string; value?: number }>;
+  }) => Promise<void>;
   onUpdateIdentity?: (input: { userHandle: string; publicCode: string }) => Promise<void>;
   onBack: () => void;
 }
@@ -83,11 +104,13 @@ export function KhataScreen({
   groups = [],
   categories = [],
   accounts = [],
+  recentExpenses = [],
   onLoadEntries,
   onAddPerson,
   onAddEntry,
   onCreateGroup,
   onRecordSplit,
+  onConvertTransactionToSplit,
   onUpdateIdentity,
   onBack,
 }: KhataScreenProps) {
@@ -97,6 +120,7 @@ export function KhataScreen({
   const [entries, setEntries] = useState<KhataEntry[]>([]);
 
   const [splitModal, setSplitModal] = useState(false);
+  const [splitTxnId, setSplitTxnId] = useState<number | null>(null);
   const [splitTitle, setSplitTitle] = useState('');
   const [splitAmt, setSplitAmt] = useState('');
   const [splitMethod, setSplitMethod] = useState<SplitMethod>('equal');
@@ -495,6 +519,13 @@ export function KhataScreen({
         );
         return;
       }
+      if (
+        (parsed.kind === 'tracker_handle' && userHandle && parsed.handle === userHandle.toLowerCase()) ||
+        (parsed.kind === 'tracker_code' && effectivePublicCode && parsed.publicCode === effectivePublicCode)
+      ) {
+        setSplitError('You cannot add your own Tracker ID as another member.');
+        return;
+      }
       setSplitInvitePendingName('');
       setSplitError('');
       const match = verifiedPeople.find(
@@ -507,13 +538,24 @@ export function KhataScreen({
         setSplitMemberInput('');
         return;
       }
-      const displayName =
-        parsed.kind === 'tracker_handle' ? `@${parsed.handle}` : `ID ${formatPublicCode(parsed.publicCode)}`;
+      // Verify the Tracker ID / @username actually exists on Tracker before adding
+      const remote = await lookupTrackerIdentity(
+        parsed.kind === 'tracker_handle'
+          ? { handle: parsed.handle }
+          : { publicCode: parsed.publicCode }
+      );
+      if (!remote) {
+        setSplitInvitePendingName(raw);
+        setSplitError(
+          `No Tracker user found with "${raw}". Check the ID or invite them to Tracker first.`
+        );
+        return;
+      }
       const created = await onAddPerson({
         workspaceId,
-        name: displayName,
-        handle: parsed.kind === 'tracker_handle' ? parsed.handle : '',
-        publicCode: parsed.kind === 'tracker_code' ? parsed.publicCode : '',
+        name: remote.displayName,
+        handle: remote.userHandle,
+        publicCode: remote.publicCode,
         isGuest: false,
       });
       setSplitSelectedIds((prev) => [...prev, created.id]);
@@ -544,6 +586,65 @@ export function KhataScreen({
         </View>
 
         <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+          {recentExpenses.length > 0 && (
+            <View style={{ gap: 6 }}>
+              <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                SPLIT A RECENT PAYMENT OR ENTER MANUALLY
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                <Pressable
+                  onPress={() => {
+                    setSplitTxnId(null);
+                    setSplitError('');
+                  }}
+                  style={[
+                    styles.modeChip,
+                    {
+                      flex: 0,
+                      paddingHorizontal: 12,
+                      backgroundColor: splitTxnId === null ? theme.mainComp : theme.bgSubtle,
+                      borderColor: splitTxnId === null ? theme.mainComp : theme.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.modeText, { color: splitTxnId === null ? theme.mainCompText : theme.textPrimary }]}>
+                    + Enter manually
+                  </Text>
+                </Pressable>
+                {recentExpenses.slice(0, 8).map((tx) => {
+                  const active = splitTxnId === tx.id;
+                  return (
+                    <Pressable
+                      key={tx.id}
+                      onPress={() => {
+                        setSplitTxnId(tx.id);
+                        setSplitTitle(tx.note || 'Shared Expense');
+                        setSplitAmt(String(tx.amount));
+                        setSplitMode(tx.paymentMode);
+                        setSplitCategoryId(tx.categoryId);
+                        if (tx.accountId) setSplitAccountId(tx.accountId);
+                        setSplitError('');
+                      }}
+                      style={[
+                        styles.modeChip,
+                        {
+                          flex: 0,
+                          paddingHorizontal: 12,
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.modeText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {(tx.note || 'Payment').slice(0, 16)} • {currency}{tx.amount}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
+
           <TextInput
             value={splitTitle}
             onChangeText={setSplitTitle}
@@ -556,6 +657,7 @@ export function KhataScreen({
           />
           <TextInput
             value={splitAmt}
+            editable={splitTxnId === null}
             onChangeText={(t) => {
               setSplitAmt(t);
               setSplitError('');
@@ -933,30 +1035,49 @@ export function KhataScreen({
                   setSplitError('Add at least one friend with a Tracker ID or @username.');
                   return;
                 }
-                if (!onRecordSplit) return;
+                if (splitTxnId !== null && !onConvertTransactionToSplit) return;
+                if (splitTxnId === null && !onRecordSplit) return;
                 setSplitError('');
                 const toVal = (raw: string | undefined) => {
                   const n = parseFloat(raw ?? '') || 0;
                   return splitMethod === 'exact' ? toPaise(n) : n;
                 };
                 try {
-                  await onRecordSplit({
-                    workspaceId,
-                    groupId: splitGroupId,
-                    title: splitTitle.trim() || 'Shared Expense',
-                    totalRupees: fromPaise(totalPaise),
-                    method: splitMethod,
-                    includeYou: splitIncludeYou,
-                    yourValue: splitMethod === 'equal' ? undefined : toVal(splitValues.you),
-                    participants: selectedPeople.map((p) => ({
-                      personId: p.id,
-                      name: p.name,
-                      value: splitMethod === 'equal' ? undefined : toVal(splitValues[`person:${p.id}`]),
-                    })),
-                    categoryId: splitCategoryId,
-                    paymentMode: splitMode,
-                    accountId: splitAccountId,
-                  });
+                  if (splitTxnId !== null && onConvertTransactionToSplit) {
+                    await onConvertTransactionToSplit({
+                      workspaceId,
+                      transactionId: splitTxnId,
+                      groupId: splitGroupId,
+                      title: splitTitle.trim() || 'Shared Expense',
+                      method: splitMethod,
+                      includeYou: splitIncludeYou,
+                      yourValue: splitMethod === 'equal' ? undefined : toVal(splitValues.you),
+                      participants: selectedPeople.map((p) => ({
+                        personId: p.id,
+                        name: p.name,
+                        value: splitMethod === 'equal' ? undefined : toVal(splitValues[`person:${p.id}`]),
+                      })),
+                    });
+                  } else if (onRecordSplit) {
+                    await onRecordSplit({
+                      workspaceId,
+                      groupId: splitGroupId,
+                      title: splitTitle.trim() || 'Shared Expense',
+                      totalRupees: fromPaise(totalPaise),
+                      method: splitMethod,
+                      includeYou: splitIncludeYou,
+                      yourValue: splitMethod === 'equal' ? undefined : toVal(splitValues.you),
+                      participants: selectedPeople.map((p) => ({
+                        personId: p.id,
+                        name: p.name,
+                        value: splitMethod === 'equal' ? undefined : toVal(splitValues[`person:${p.id}`]),
+                      })),
+                      categoryId: splitCategoryId,
+                      paymentMode: splitMode,
+                      accountId: splitAccountId,
+                    });
+                  }
+                  setSplitTxnId(null);
                   setSplitModal(false);
                 } catch (err: any) {
                   setSplitError(err?.message || 'Invalid split values.');

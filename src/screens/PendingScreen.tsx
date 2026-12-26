@@ -6,7 +6,9 @@ import { Account, Category, KhataPerson, PendingTransaction, Transaction, Worksp
 import { EntryKind } from '../domain/accounting';
 import { getAvailableKindsForDirection, PaymentDirection } from '../domain/classification';
 import { getRemainingRefundablePaise } from '../domain/financialSummary';
-import { fromPaise } from '../domain/money';
+import { formatPaise, fromPaise, toPaise } from '../domain/money';
+import { findRepaymentCandidate } from '../domain/repaymentMatch';
+import { isLikelySalaryCredit } from '../domain/salaryPlan';
 import { formatPublicCode } from '../domain/identity';
 import type { OpenObligation } from '../db/database';
 import { ThemePalette } from '../theme/colors';
@@ -46,6 +48,7 @@ interface PendingScreenProps {
       rememberRule?: boolean;
     }
   ) => Promise<void> | void;
+  onPlanSalary?: (salaryRupees: number) => void;
   onDismissPending: (pendingId: number) => void;
   onRestorePending?: (item: PendingTransaction) => void;
 }
@@ -64,6 +67,7 @@ export function PendingScreen({
   khataPeople = [],
   onLoadOpenObligations,
   onApprovePending,
+  onPlanSalary,
   onDismissPending,
   onRestorePending,
 }: PendingScreenProps) {
@@ -352,6 +356,138 @@ export function PendingScreen({
                           );
                         })}
                       </ScrollView>
+                    </View>
+                  );
+                })()}
+
+                {(() => {
+                  const effectiveDir = directionMap[p.id] ?? p.direction ?? 'unknown';
+                  const suggestedFriend =
+                    effectiveDir === 'credit'
+                      ? findRepaymentCandidate(
+                          {
+                            amountPaise: toPaise(p.amount),
+                            merchantHint: p.merchantHint,
+                            note: p.note,
+                          },
+                          khataPeople
+                        )
+                      : null;
+                  if (!suggestedFriend || kinds[p.id] === 'loan_repayment_received') {
+                    const salaryMatch =
+                      effectiveDir === 'credit' &&
+                      onPlanSalary &&
+                      isLikelySalaryCredit({
+                        amountPaise: toPaise(p.amount),
+                        merchantHint: p.merchantHint,
+                        note: p.note,
+                      });
+                    if (!salaryMatch) return null;
+                    return (
+                      <View
+                        style={{
+                          borderRadius: 14,
+                          borderWidth: 1,
+                          borderColor: theme.mainComp,
+                          backgroundColor: `${theme.mainComp}12`,
+                          padding: 12,
+                          gap: 8,
+                        }}
+                      >
+                        <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
+                          Salary received 🎉 {formatCurrency(p.amount, currency)} credited — Is this your monthly salary?
+                        </Text>
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <Pressable
+                            onPress={async () => {
+                              const selWs = wsSelection[p.id] ?? activeWorkspaceId;
+                              await onApprovePending(
+                                p.id,
+                                categories[0]?.id ?? 1,
+                                currentRemark.trim() || 'Monthly Salary',
+                                {
+                                  workspaceId: selWs,
+                                  direction: 'credit',
+                                  entryKind: 'income',
+                                  accountId: selectedAccMap[p.id] ?? p.accountId ?? null,
+                                  rememberRule: false,
+                                }
+                              );
+                              onPlanSalary(p.amount);
+                            }}
+                            style={[
+                              styles.miniChip,
+                              { backgroundColor: theme.mainComp, borderColor: theme.mainComp },
+                            ]}
+                          >
+                            <Text style={[styles.miniChipText, { color: theme.mainCompText }]}>
+                              Yes, plan my salary
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => setKinds((prev) => ({ ...prev, [p.id]: 'income' }))}
+                            style={[
+                              styles.miniChip,
+                              { backgroundColor: theme.bgCard, borderColor: theme.border },
+                            ]}
+                          >
+                            <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
+                              Other income
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    );
+                  }
+                  return (
+                    <View
+                      style={{
+                        borderRadius: 14,
+                        borderWidth: 1,
+                        borderColor: theme.income,
+                        backgroundColor: `${theme.income}12`,
+                        padding: 12,
+                        gap: 8,
+                      }}
+                    >
+                      <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>
+                        {suggestedFriend.name} owes you {formatPaise(suggestedFriend.netBalancePaise, currency)} — Is this their repayment?
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <Pressable
+                          onPress={() => {
+                            setKinds((prev) => ({ ...prev, [p.id]: 'loan_repayment_received' }));
+                            setPersonMap((prev) => ({ ...prev, [p.id]: suggestedFriend.id }));
+                            if (onLoadOpenObligations) {
+                              const selWs = wsSelection[p.id] ?? activeWorkspaceId;
+                              onLoadOpenObligations(suggestedFriend.id, selWs, p.date)
+                                .then((list) => {
+                                  setObligationsMap((prev) => ({ ...prev, [p.id]: list }));
+                                  setTargetObMap((prev) => ({
+                                    ...prev,
+                                    [p.id]: list.length === 1 ? list[0].khataEntryId : null,
+                                  }));
+                                })
+                                .catch(() => {});
+                            }
+                          }}
+                          style={[
+                            styles.miniChip,
+                            { backgroundColor: theme.income, borderColor: theme.income },
+                          ]}
+                        >
+                          <Text style={[styles.miniChipText, { color: '#FFFFFF' }]}>Confirm</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => setKinds((prev) => ({ ...prev, [p.id]: 'income' }))}
+                          style={[
+                            styles.miniChip,
+                            { backgroundColor: theme.bgCard, borderColor: theme.border },
+                          ]}
+                        >
+                          <Text style={[styles.miniChipText, { color: theme.textPrimary }]}>Other income</Text>
+                        </Pressable>
+                      </View>
                     </View>
                   );
                 })()}

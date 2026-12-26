@@ -6,7 +6,7 @@ import { FONTS } from '../theme/fonts';
 import { formatCurrency } from '../utils/format';
 import { computeFinancialSummary, getSpendingContributionPaise } from '../domain/financialSummary';
 import { fromPaise } from '../domain/money';
-import { CategoryDonutChart, DonutSlice } from '../components/CategoryDonutChart';
+import { assignDistinctSliceColors, CategoryDonutChart, DonutSlice } from '../components/CategoryDonutChart';
 
 interface AnalyticsScreenProps {
   theme: ThemePalette;
@@ -44,15 +44,22 @@ export function AnalyticsScreen({
 
     const sorted = [...stats].sort((a, b) => b.spent - a.spent);
     const summary = computeFinancialSummary(transactions);
-    const donutSlices: DonutSlice[] = sorted.map((c) => ({
-      id: c.id,
-      name: c.name,
-      emoji: c.emoji,
-      color: c.color,
-      amount: c.spent,
+    const coloredSlices = assignDistinctSliceColors(
+      sorted.map((c) => ({
+        id: c.id,
+        name: c.name,
+        emoji: c.emoji,
+        color: c.color,
+        amount: c.spent,
+      }))
+    );
+    const colorById = new Map(coloredSlices.map((s) => [s.id, s.color]));
+    const coloredStats = sorted.map((c) => ({
+      ...c,
+      color: colorById.get(c.id) ?? c.color,
     }));
 
-    return { categoryStats: sorted, totalSpent: summary.netExpense, slices: donutSlices };
+    return { categoryStats: coloredStats, totalSpent: summary.netExpense, slices: coloredSlices };
   }, [categories, transactions]);
 
   return (

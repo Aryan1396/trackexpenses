@@ -19,6 +19,35 @@ interface CategoryDonutChartProps {
   currency: string;
 }
 
+const DISTINCT_PIE_COLORS = [
+  '#E11D48',
+  '#2563EB',
+  '#D97706',
+  '#059669',
+  '#7C3AED',
+  '#0891B2',
+  '#EA580C',
+  '#4F46E5',
+  '#16A34A',
+  '#DB2777',
+  '#CA8A04',
+  '#0D9488',
+];
+
+export function assignDistinctSliceColors(slices: DonutSlice[]): DonutSlice[] {
+  const used = new Set<string>();
+  return slices.map((slice, idx) => {
+    const raw = (slice.color || '').toUpperCase();
+    let finalColor = slice.color;
+    if (!raw || used.has(raw)) {
+      const next = DISTINCT_PIE_COLORS.find((c) => !used.has(c.toUpperCase()));
+      finalColor = next ?? DISTINCT_PIE_COLORS[idx % DISTINCT_PIE_COLORS.length];
+    }
+    used.add(finalColor.toUpperCase());
+    return finalColor === slice.color ? slice : { ...slice, color: finalColor };
+  });
+}
+
 export function CategoryDonutChart({
   slices,
   totalSpent,
@@ -32,7 +61,7 @@ export function CategoryDonutChart({
   const safeTotal = totalSpent > 0 ? totalSpent : 1;
 
   let cumulativePercent = 0;
-  const topSlices = slices.filter((s) => s.amount > 0).slice(0, 5);
+  const topSlices = assignDistinctSliceColors(slices.filter((s) => s.amount > 0).slice(0, 6));
 
   return (
     <View style={styles.container}>

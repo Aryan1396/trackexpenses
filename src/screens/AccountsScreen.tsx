@@ -12,7 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Account, AccountKind } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
-import { formatPaise } from '../domain/money';
+import { formatPaise, fromPaise } from '../domain/money';
 import { sanitizeAmountInput } from '../utils/format';
 
 interface AccountsScreenProps {
@@ -35,6 +35,12 @@ interface AccountsScreenProps {
     note?: string;
   }) => Promise<void>;
   onArchiveAccount: (accountId: number) => Promise<void>;
+  onReconcileBalance?: (input: {
+    workspaceId: number;
+    accountId: number;
+    actualBalanceRupees: number;
+  }) => Promise<void>;
+  onScanSmsAccounts?: () => Promise<number>;
   onBack: () => void;
 }
 
@@ -54,9 +60,14 @@ export function AccountsScreen({
   onCreateAccount,
   onTransfer,
   onArchiveAccount,
+  onReconcileBalance,
+  onScanSmsAccounts,
   onBack,
 }: AccountsScreenProps) {
   const [confirmArchiveAcc, setConfirmArchiveAcc] = useState<Account | null>(null);
+  const [updateBalAcc, setUpdateBalAcc] = useState<Account | null>(null);
+  const [updateBalText, setUpdateBalText] = useState('');
+  const [scanMsg, setScanMsg] = useState('');
 
   const [addVisible, setAddVisible] = useState(false);
   const [transferVisible, setTransferVisible] = useState(false);
@@ -167,7 +178,30 @@ export function AccountsScreen({
               </Text>
             </Pressable>
           )}
+          {onScanSmsAccounts && (
+            <Pressable
+              onPress={async () => {
+                const count = await onScanSmsAccounts();
+                setScanMsg(
+                  count > 0
+                    ? `Updated ${count} account(s) from SMS.`
+                    : 'No new bank SMS found.'
+                );
+              }}
+              style={[styles.heroBtn, { backgroundColor: theme.heroChip }]}
+            >
+              <Ionicons name="scan-outline" size={16} color={theme.heroText} />
+              <Text style={[styles.heroBtnText, { color: theme.heroText }]}>
+                Scan SMS
+              </Text>
+            </Pressable>
+          )}
         </View>
+        {scanMsg ? (
+          <Text style={[styles.accMeta, { color: theme.heroSub, marginTop: 6 }]}>
+            {scanMsg}
+          </Text>
+        ) : null}
       </View>
 
       {/* Accounts List */}
@@ -199,20 +233,41 @@ export function AccountsScreen({
                   {acc.kind.replace('_', ' ').toUpperCase()}
                   {acc.maskedId ? ` • •••• ${acc.maskedId}` : ''}
                 </Text>
+                <Text style={[styles.accMeta, { color: acc.balanceSource === 'sms_confirmed' ? theme.income : theme.textSecondary }]}>
+                  {acc.balanceSource === 'sms_confirmed'
+                    ? 'Updated via SMS'
+                    : acc.balanceSource === 'manual'
+                    ? 'Confirmed manually'
+                    : 'Estimated'}
+                </Text>
               </View>
-              <Text
-                style={[
-                  styles.accBal,
-                  {
-                    color:
-                      acc.currentBalancePaise < 0
-                        ? theme.expense
-                        : theme.textPrimary,
-                  },
-                ]}
-              >
-                {formatPaise(acc.currentBalancePaise, currency)}
-              </Text>
+              <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                <Text
+                  style={[
+                    styles.accBal,
+                    {
+                      color:
+                        acc.currentBalancePaise < 0
+                          ? theme.expense
+                          : theme.textPrimary,
+                    },
+                  ]}
+                >
+                  {formatPaise(acc.currentBalancePaise, currency)}
+                </Text>
+                {onReconcileBalance && (
+                  <Pressable
+                    onPress={() => {
+                      setUpdateBalAcc(acc);
+                      setUpdateBalText(String(fromPaise(acc.currentBalancePaise)));
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontFamily: FONTS.bold, color: theme.mainComp }}>
+                      Update
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
               {accounts.length > 1 && (
                 <Pressable
                   onPress={() => setConfirmArchiveAcc(acc)}
@@ -226,6 +281,60 @@ export function AccountsScreen({
           );
         })}
       </View>
+
+      {/* Update Balance Modal */}
+      <Modal
+        visible={updateBalAcc !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setUpdateBalAcc(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              Update {updateBalAcc?.name} Balance
+            </Text>
+            <Text style={[styles.accMeta, { color: theme.textSecondary }]}>
+              Adjusts account balance directly without affecting your Income or Expenses.
+            </Text>
+            <TextInput
+              value={updateBalText}
+              onChangeText={(t) => setUpdateBalText(sanitizeAmountInput(t))}
+              keyboardType="numeric"
+              placeholder={`Actual balance (${currency})`}
+              placeholderTextColor={theme.textSecondary}
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+              ]}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setUpdateBalAcc(null)}
+                style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  if (!updateBalAcc || !onReconcileBalance) return;
+                  const val = parseFloat(updateBalText);
+                  if (!Number.isFinite(val)) return;
+                  await onReconcileBalance({
+                    workspaceId,
+                    accountId: updateBalAcc.id,
+                    actualBalanceRupees: val,
+                  });
+                  setUpdateBalAcc(null);
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Archive Confirmation Modal */}
       <Modal

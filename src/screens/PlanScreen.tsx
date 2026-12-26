@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -20,7 +20,9 @@ import {
   BudgetTemplateId,
   calculateSafeToSpend,
   clampPaydayDay,
+  computeEssentialsPersonalSavings,
   formatPlannedItemTitle,
+  getDueSoonBills,
   getSalaryCycleRange,
   isPlannedSavingTitle,
   PLANNED_SAVING_PREFIX,
@@ -41,6 +43,8 @@ interface PlanScreenProps {
   monthlyBudget?: number;
   onSaveMonthlyBudget?: (budget: number) => Promise<void>;
   availableCashPaise?: number;
+  initialSalaryRupees?: number | null;
+  onConsumeInitialSalary?: () => void;
   onSaveSalaryPlan: (input: {
     workspaceId: number;
     takeHomeRupees: number;
@@ -79,6 +83,8 @@ export function PlanScreen({
   monthlyBudget = 0,
   onSaveMonthlyBudget,
   availableCashPaise,
+  initialSalaryRupees,
+  onConsumeInitialSalary,
   onSaveSalaryPlan,
   onAddGoal,
   onContributeGoal,
@@ -105,7 +111,16 @@ export function PlanScreen({
   const [hasMonthlySavings, setHasMonthlySavings] = useState(false);
   const [setupSipTitle, setSetupSipTitle] = useState('');
   const [setupSipAmt, setSetupSipAmt] = useState('');
+  const [repeatMonthly, setRepeatMonthly] = useState(true);
   const [billKind, setBillKind] = useState<'expense' | 'saving'>('expense');
+
+  useEffect(() => {
+    if (initialSalaryRupees && initialSalaryRupees > 0) {
+      setTakeHomeText(String(initialSalaryRupees));
+      setSalaryModal(true);
+      onConsumeInitialSalary?.();
+    }
+  }, [initialSalaryRupees, onConsumeInitialSalary]);
   const [templateId, setTemplateId] = useState<BudgetTemplateId>(
     salaryPlan?.templateId ?? '50_30_20'
   );
@@ -169,18 +184,18 @@ export function PlanScreen({
     try {
       validateSalaryPercentages(needsPct, wantsPct, savingsPct);
       const parsedIncome = parseFloat(takeHomeText) || 0;
-      const parsedBudget = parseFloat(budgetText) || 0;
-      if (parsedIncome <= 0 && parsedBudget <= 0) {
-        setPlanError('Enter your monthly income/allowance or monthly expense budget.');
+      if (parsedIncome <= 0) {
+        setPlanError('Enter your monthly salary / income.');
         return;
       }
       setPlanError('');
-      if (onSaveMonthlyBudget && parsedBudget >= 0) {
-        await onSaveMonthlyBudget(parsedBudget);
+      const autoBudget = Math.round(parsedIncome * ((needsPct + wantsPct) / 100));
+      if (onSaveMonthlyBudget) {
+        await onSaveMonthlyBudget(autoBudget);
       }
       await onSaveSalaryPlan({
         workspaceId,
-        takeHomeRupees: parsedIncome > 0 ? parsedIncome : parsedBudget,
+        takeHomeRupees: parsedIncome,
         paydayDay: clampPaydayDay(parseInt(paydayText, 10) || 1),
         templateId,
         needsPct,
@@ -212,6 +227,23 @@ export function PlanScreen({
       setPlanError(err?.message || 'Percentages must total 100%.');
     }
   };
+
+  const dueSoonBills = useMemo(
+    () => getDueSoonBills(bills, currentCycleKey, now),
+    [bills, currentCycleKey, now]
+  );
+
+  const buckets = useMemo(
+    () =>
+      computeEssentialsPersonalSavings({
+        takeHomePaise: salaryPlan?.takeHomePaise ?? 0,
+        needsBudgetPaise: safeStats.needsBudgetPaise,
+        wantsBudgetPaise: safeStats.wantsBudgetPaise,
+        savingsTargetPaise: safeStats.savingsTargetPaise,
+        bills,
+      }),
+    [salaryPlan?.takeHomePaise, safeStats, bills]
+  );
 
   const { pieSlices, pieTotal } = useMemo(() => {
     const cycleTxns = transactions.filter(
@@ -307,31 +339,63 @@ export function PlanScreen({
 
             <View style={[styles.allocGrid, { borderTopColor: theme.heroDivider }]}>
               <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
-                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Needs</Text>
+                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Essentials</Text>
                 <Text style={[styles.allocVal, { color: theme.heroText }]}>
-                  {formatPaise(safeStats.needsBudgetPaise, currency)}
+                  {formatPaise(buckets.essentialsPaise, currency)}
                 </Text>
               </View>
               <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
-                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Wants</Text>
+                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Personal</Text>
                 <Text style={[styles.allocVal, { color: theme.heroText }]}>
-                  {formatPaise(safeStats.wantsBudgetPaise, currency)}
+                  {formatPaise(buckets.personalPaise, currency)}
                 </Text>
               </View>
               <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
                 <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Savings</Text>
                 <Text style={[styles.allocVal, { color: theme.heroText }]}>
-                  {formatPaise(safeStats.savingsTargetPaise, currency)}
+                  {formatPaise(buckets.savingsPaise, currency)}
                 </Text>
               </View>
             </View>
           </>
         ) : (
           <Text style={[styles.heroSubline, { color: theme.heroSub }]}>
-            Add your monthly take-home salary and payday to unlock daily safe-to-spend tracking.
+            Add your monthly salary to unlock daily safe-to-spend tracking.
           </Text>
         )}
       </View>
+
+      {/* Due Today / Tomorrow Reminders */}
+      {dueSoonBills.length > 0 && (
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' },
+          ]}
+        >
+          <Text style={[styles.cardTitle, { color: '#92400E' }]}>
+            Upcoming Due Reminder
+          </Text>
+          {dueSoonBills.map((b) => (
+            <View key={b.id} style={styles.itemRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.itemTitle, { color: '#78350F' }]}>
+                  {formatPlannedItemTitle(b.title)} ({formatPaise(b.amountPaise, currency)})
+                </Text>
+                <Text style={[styles.itemSub, { color: '#92400E' }]}>
+                  Due {b.dueLabel} ({b.dueDay}th)
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => onToggleBillPaid(b.id, currentCycleKey, true)}
+                style={[styles.statusChip, { backgroundColor: '#92400E', borderColor: '#92400E' }]}
+              >
+                <Text style={[styles.statusChipText, { color: '#FFFFFF' }]}>Mark Paid</Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      )}
 
       {/* Simple Monthly Summary + Where Money Goes Pie Chart */}
       <View
@@ -347,7 +411,10 @@ export function PlanScreen({
           <View style={styles.summaryCol}>
             <Text style={[styles.summaryLbl, { color: theme.textSecondary }]}>BUDGET</Text>
             <Text style={[styles.summaryVal, { color: theme.textPrimary }]}>
-              {formatPaise(toPaise(monthlyBudget), currency)}
+              {formatPaise(
+                monthlyBudget > 0 ? toPaise(monthlyBudget) : (salaryPlan?.takeHomePaise ?? 0),
+                currency
+              )}
             </Text>
           </View>
           <View style={styles.summaryCol}>
@@ -400,7 +467,7 @@ export function PlanScreen({
 
         {bills.filter((b) => !isPlannedSavingTitle(b.title)).length === 0 ? (
           <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-            Add rent, food/mess, Wi-Fi, or EMIs. Auto-tracked when debited from your account.
+            Add rent, food, or bills to reserve them before payday.
           </Text>
         ) : (
           bills
@@ -420,7 +487,7 @@ export function PlanScreen({
                       {formatPlannedItemTitle(b.title)}
                     </Text>
                     <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-                      Due {b.dueDay}th • {formatPaise(b.amountPaise, currency)} • Auto-tracks on debit
+                      Due {b.dueDay}th • {formatPaise(b.amountPaise, currency)}
                     </Text>
                   </View>
                   <Pressable
@@ -455,8 +522,8 @@ export function PlanScreen({
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        <View style={styles.rowBetween}>
-          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+        <View style={[styles.rowBetween, { gap: 10 }]}>
+          <Text style={[styles.cardTitle, { color: theme.textPrimary, flex: 1 }]}>
             Monthly Savings & SIPs
           </Text>
           <Pressable
@@ -465,13 +532,13 @@ export function PlanScreen({
               setBillModal(true);
             }}
           >
-            <Text style={[styles.linkText, { color: theme.income }]}>+ Add SIP / Saving</Text>
+            <Text style={[styles.linkText, { color: theme.income }]}>+ Add SIP</Text>
           </Pressable>
         </View>
 
         {bills.filter((b) => isPlannedSavingTitle(b.title)).length === 0 ? (
           <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-            Add monthly SIPs, Emergency Fund, or RD transfers. Auto-tracked when debited.
+            Add monthly SIPs, Emergency Fund, or RD transfers.
           </Text>
         ) : (
           bills
@@ -491,7 +558,7 @@ export function PlanScreen({
                       {formatPlannedItemTitle(b.title)}
                     </Text>
                     <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-                      {b.dueDay}th • {formatPaise(b.amountPaise, currency)} • Auto-tracks on debit
+                      {b.dueDay}th • {formatPaise(b.amountPaise, currency)}
                     </Text>
                   </View>
                   <Pressable
@@ -610,24 +677,13 @@ export function PlanScreen({
               </Text>
 
               <Text style={[styles.stepLabel, { color: theme.textSecondary }]}>
-                1. MONTHLY INCOME / ALLOWANCE & BUDGET
+                1. MONTHLY SALARY / INCOME
               </Text>
               <TextInput
                 value={takeHomeText}
                 onChangeText={(t) => setTakeHomeText(sanitizeAmountInput(t))}
                 keyboardType="numeric"
-                placeholder={`Monthly income or pocket money (${currency})`}
-                placeholderTextColor={theme.textSecondary}
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-                ]}
-              />
-              <TextInput
-                value={budgetText}
-                onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
-                keyboardType="numeric"
-                placeholder={`Monthly expense budget limit (${currency})`}
+                placeholder={`Monthly salary or income (${currency})`}
                 placeholderTextColor={theme.textSecondary}
                 style={[
                   styles.input,
@@ -825,6 +881,20 @@ export function PlanScreen({
                   />
                 </View>
               )}
+
+              <Pressable
+                onPress={() => setRepeatMonthly((v) => !v)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
+              >
+                <Ionicons
+                  name={repeatMonthly ? 'checkbox' : 'square-outline'}
+                  size={18}
+                  color={repeatMonthly ? theme.mainComp : theme.textSecondary}
+                />
+                <Text style={[styles.itemSub, { color: theme.textPrimary }]}>
+                  Repeat every month
+                </Text>
+              </Pressable>
 
             {planError ? (
               <Text style={[styles.itemSub, { color: theme.expense }]}>{planError}</Text>
