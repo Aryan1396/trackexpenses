@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Linking,
   Modal,
   Pressable,
   ScrollView,
@@ -10,16 +11,19 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Contacts from 'expo-contacts';
 import {
   Account,
   Category,
   KhataDirection,
   KhataEntry,
   KhataPerson,
+  LocalChatMessage,
   PaymentMode,
   SplitGroup,
   Transaction,
 } from '../types';
+import { addLocalChatMessage, getLocalChatMessages } from '../db/database';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
 import { formatPaise, fromPaise, parseStrictRupeesToPaise, toPaise } from '../domain/money';
@@ -33,6 +37,8 @@ import {
 } from '../domain/identity';
 import { QrMatrixSvg } from '../components/QrMatrixSvg';
 import { lookupTrackerIdentity } from '../services/synchronisation/supabaseAdapter';
+import { normalizePhoneE164 } from '../domain/phone';
+import { PhoneNumberInput } from '../components/PhoneNumberInput';
 import { formatTime, sanitizeAmountInput } from '../utils/format';
 
 interface KhataScreenProps {
@@ -90,6 +96,9 @@ interface KhataScreenProps {
     participants: Array<{ personId: number; name: string; value?: number }>;
   }) => Promise<void>;
   onUpdateIdentity?: (input: { userHandle: string; publicCode: string }) => Promise<void>;
+  mode?: 'split' | 'khata';
+  initialSplitTxn?: Transaction | null;
+  onConsumeInitialSplitTxn?: () => void;
   onBack: () => void;
 }
 
@@ -112,8 +121,12 @@ export function KhataScreen({
   onRecordSplit,
   onConvertTransactionToSplit,
   onUpdateIdentity,
+  mode = 'split',
+  initialSplitTxn,
+  onConsumeInitialSplitTxn,
   onBack,
 }: KhataScreenProps) {
+  const [invitedIds, setInvitedIds] = useState<Record<number, boolean>>({});
   const [filter, setFilter] = useState<'all' | 'active' | 'settled'>('all');
   const [search, setSearch] = useState('');
   const [selectedPersonId, setSelectedPersonId] = useState<number | null>(null);
@@ -134,15 +147,48 @@ export function KhataScreen({
   );
   const [splitCategoryId, setSplitCategoryId] = useState<number>(categories[0]?.id ?? 1);
   const [splitGroupId, setSplitGroupId] = useState<number | null>(groups[0]?.id ?? null);
+
+  useEffect(() => {
+    if (mode === 'split' && initialSplitTxn) {
+      setSplitTxnId(initialSplitTxn.id);
+      setSplitTitle(initialSplitTxn.note || 'Shared Expense');
+      setSplitAmt(String(initialSplitTxn.amount));
+      setSplitMode(initialSplitTxn.paymentMode);
+      setSplitCategoryId(initialSplitTxn.categoryId);
+      if (initialSplitTxn.accountId) setSplitAccountId(initialSplitTxn.accountId);
+      setSplitSelectedIds([]);
+      setSplitMemberInput('');
+      setSplitInvitePendingName('');
+      setSplitMethod('equal');
+      setSplitValues({});
+      setSplitError('');
+      setSplitModal(true);
+      onConsumeInitialSplitTxn?.();
+    }
+  }, [mode, initialSplitTxn, onConsumeInitialSplitTxn]);
   const [splitMemberInput, setSplitMemberInput] = useState('');
   const [splitInvitePendingName, setSplitInvitePendingName] = useState('');
+  const [contactPickerOpen, setContactPickerOpen] = useState(false);
+  const [contactPickerTarget, setContactPickerTarget] = useState<'split' | 'group' | 'khata'>('split');
+  const [deviceContacts, setDeviceContacts] = useState<Array<{ id: string; name: string; phone: string }>>([]);
+  const [contactQuery, setContactQuery] = useState('');
+  const [multiSelectedContacts, setMultiSelectedContacts] = useState<Record<string, { name: string; phone: string }>>({});
+  const [contactsDeniedForever, setContactsDeniedForever] = useState(false);
+  const [autoGroupName, setAutoGroupName] = useState('');
   const [groupModal, setGroupModal] = useState(false);
   const [groupName, setGroupName] = useState('');
+  const [groupDraftMembers, setGroupDraftMembers] = useState<Array<{ name: string; phone: string }>>([]);
+  const [khataTab, setKhataTab] = useState<'ledger' | 'chat'>('ledger');
+  const [chatMessages, setChatMessages] = useState<LocalChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [groupChatGroup, setGroupChatGroup] = useState<SplitGroup | null>(null);
+  const [groupChatMessages, setGroupChatMessages] = useState<LocalChatMessage[]>([]);
+  const [groupChatInput, setGroupChatInput] = useState('');
 
   const [addPersonModal, setAddPersonModal] = useState(false);
   const [personName, setPersonName] = useState('');
+  const [personCountryCode, setPersonCountryCode] = useState('+91');
   const [personPhone, setPersonPhone] = useState('');
-  const [personIdInput, setPersonIdInput] = useState('');
   const [personError, setPersonError] = useState('');
 
   const [qrModal, setQrModal] = useState(false);
@@ -189,8 +235,21 @@ export function KhataScreen({
 
   const openPerson = async (person: KhataPerson) => {
     setSelectedPersonId(person.id);
-    const list = await onLoadEntries(person.id);
+    setKhataTab('ledger');
+    setChatInput('');
+    const [list, msgs] = await Promise.all([
+      onLoadEntries(person.id),
+      getLocalChatMessages('khata', person.id).catch(() => []),
+    ]);
     setEntries(list);
+    setChatMessages(msgs);
+  };
+
+  const openGroupChat = async (group: SplitGroup) => {
+    setGroupChatGroup(group);
+    setGroupChatInput('');
+    const msgs = await getLocalChatMessages('split_group', group.id).catch(() => []);
+    setGroupChatMessages(msgs);
   };
 
   const handleSaveEntry = async () => {
@@ -232,6 +291,94 @@ export function KhataScreen({
         ? `Hello ${selectedPerson.name}, I need to pay you ${formatPaise(Math.abs(bal), currency)}. - TrackExpenses`
         : `Hello ${selectedPerson.name}, our Khata balance is settled (${currency}0).`;
     await Share.share({ message: msg }).catch(() => {});
+  };
+
+  const verifiedPeople = people.filter((p) => Boolean(p.phone?.trim() || p.handle || p.publicCode));
+  const normalizePhone10 = (raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('+')) {
+      const d = trimmed.slice(1).replace(/\D+/g, '');
+      return d.length >= 7 ? `+${d}` : '';
+    }
+    const d = trimmed.replace(/\D+/g, '').replace(/^0+/, '');
+    return d.length >= 7 ? d : '';
+  };
+
+  const addPhoneMember = async (memberName: string, rawPhone: string) => {
+    const phone10 = normalizePhone10(rawPhone);
+    if (phone10.replace(/\D+/g, '').length < 7) {
+      setSplitError('Enter a valid phone number (7–15 digits, include +country code if international).');
+      return;
+    }
+    setSplitError('');
+    const existing = verifiedPeople.find((p) => normalizePhone10(p.phone || '') === phone10);
+    if (existing) {
+      setSplitSelectedIds((prev) => (prev.includes(existing.id) ? prev : [...prev, existing.id]));
+      setSplitMemberInput('');
+      if (existing.isGuest && !invitedIds[existing.id]) {
+        setSplitInvitePendingName(existing.name);
+      } else {
+        setSplitInvitePendingName('');
+      }
+      return;
+    }
+    const remote = await lookupTrackerIdentity({ phone10 });
+    const label = remote?.displayName || memberName.trim() || `Friend •••• ${phone10.slice(-4)}`;
+    const created = await onAddPerson({
+      workspaceId,
+      name: label,
+      phone: phone10,
+      handle: remote?.userHandle || '',
+      publicCode: remote?.publicCode || '',
+      isGuest: !remote,
+    });
+    setSplitSelectedIds((prev) => [...prev, created.id]);
+    setSplitMemberInput('');
+    setSplitInvitePendingName(remote ? '' : label);
+  };
+
+  const openContactsPicker = async (target: 'split' | 'group' | 'khata' = 'split') => {
+    try {
+      setSplitError('');
+      setContactsDeniedForever(false);
+      const perm = await Contacts.requestPermissionsAsync();
+      if (perm.status !== 'granted') {
+        setContactsDeniedForever(!perm.canAskAgain);
+        setSplitError('Contacts permission denied. Allow Contacts access to pick friends.');
+        return;
+      }
+      const res = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
+      });
+      const list: Array<{ id: string; name: string; phone: string }> = [];
+      const seen = new Set<string>();
+      for (const c of res.data || []) {
+        const num = c.phoneNumbers?.[0]?.number;
+        if (!num) continue;
+        const digits = num.replace(/\D+/g, '');
+        if (digits.length < 7) continue;
+        const normalized = normalizePhone10(num) || digits.slice(-10);
+        if (seen.has(normalized)) continue;
+        seen.add(normalized);
+        list.push({
+          id: c.id || normalized,
+          name: c.name || normalized,
+          phone: normalized,
+        });
+      }
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      if (list.length === 0) {
+        setSplitError('No contacts with valid phone numbers found on device.');
+        return;
+      }
+      setDeviceContacts(list);
+      setContactQuery('');
+      setMultiSelectedContacts({});
+      setContactPickerTarget(target);
+      setTimeout(() => setContactPickerOpen(true), 160);
+    } catch {
+      setSplitError('Unable to load contacts on this device.');
+    }
   };
 
   if (selectedPerson) {
@@ -311,61 +458,161 @@ export function KhataScreen({
           ))}
         </View>
 
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.bgCard, borderColor: theme.border },
-          ]}
-        >
-          <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
-            Ledger History ({entries.length})
-          </Text>
-          {entries.length === 0 ? (
-            <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-              No entries yet. Tap "You gave" or "Received" above to record.
-            </Text>
-          ) : (
-            entries.map((e, idx) => {
-              const positiveForYou =
-                e.direction === 'you_gave' || e.direction === 'you_repaid';
-              const label =
-                e.direction === 'you_gave'
-                  ? 'You gave'
-                  : e.direction === 'you_received'
-                  ? 'You received'
-                  : e.direction === 'you_borrowed'
-                  ? 'You borrowed'
-                  : 'You repaid';
-              return (
-                <View
-                  key={e.id}
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['ledger', 'chat'] as const).map((tabId) => {
+            const active = khataTab === tabId;
+            return (
+              <Pressable
+                key={tabId}
+                onPress={() => setKhataTab(tabId)}
+                style={[
+                  styles.modeChip,
+                  {
+                    backgroundColor: active ? theme.mainComp : theme.bgCard,
+                    borderColor: active ? theme.mainComp : theme.border,
+                  },
+                ]}
+              >
+                <Text
                   style={[
-                    styles.itemRow,
-                    idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+                    styles.modeText,
+                    { color: active ? theme.mainCompText : theme.textPrimary },
                   ]}
                 >
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
-                      {e.note || label}
+                  {tabId === 'ledger' ? `Ledger (${entries.length})` : `Chat (${chatMessages.length})`}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {khataTab === 'chat' ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.bgCard, borderColor: theme.border, gap: 10 },
+            ]}
+          >
+            <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+              Text-only notes &amp; chat • Stored locally on your device
+            </Text>
+            <ScrollView style={{ maxHeight: 260 }} contentContainerStyle={{ gap: 8 }}>
+              {chatMessages.length === 0 ? (
+                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                  No messages yet. Send a quick note below.
+                </Text>
+              ) : (
+                chatMessages.map((m) => (
+                  <View
+                    key={m.id}
+                    style={{
+                      alignSelf: 'flex-end',
+                      maxWidth: '85%',
+                      backgroundColor: theme.bgSubtle,
+                      borderRadius: 14,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontFamily: FONTS.semiBold, color: theme.textPrimary }}>
+                      {m.message}
                     </Text>
-                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-                      {label} • {e.paymentMode} • {e.date}
-                      {formatTime(e.createdAt) ? ` • ${formatTime(e.createdAt)}` : ''}
+                    <Text style={{ fontSize: 10, fontFamily: FONTS.medium, color: theme.textSecondary, marginTop: 2 }}>
+                      {formatTime(m.createdAt)}
                     </Text>
                   </View>
-                  <Text
+                ))
+              )}
+            </ScrollView>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <TextInput
+                value={chatInput}
+                onChangeText={setChatInput}
+                placeholder="Write a text message..."
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+              <Pressable
+                onPress={async () => {
+                  const text = chatInput.trim();
+                  if (!text) return;
+                  await addLocalChatMessage({
+                    workspaceId,
+                    channelType: 'khata',
+                    channelId: selectedPerson.id,
+                    senderName: userName || 'You',
+                    message: text,
+                  });
+                  setChatInput('');
+                  const msgs = await getLocalChatMessages('khata', selectedPerson.id).catch(() => []);
+                  setChatMessages(msgs);
+                }}
+                style={[styles.saveHandleBtn, { backgroundColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Send</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.bgCard, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+              Ledger History ({entries.length})
+            </Text>
+            {entries.length === 0 ? (
+              <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                No entries yet. Tap "You gave" or "Received" above to record.
+              </Text>
+            ) : (
+              entries.map((e, idx) => {
+                const positiveForYou =
+                  e.direction === 'you_gave' || e.direction === 'you_repaid';
+                const label =
+                  e.direction === 'you_gave'
+                    ? 'You gave'
+                    : e.direction === 'you_received'
+                    ? 'You received'
+                    : e.direction === 'you_borrowed'
+                    ? 'You borrowed'
+                    : 'You repaid';
+                return (
+                  <View
+                    key={e.id}
                     style={[
-                      styles.itemAmt,
-                      { color: positiveForYou ? theme.income : theme.expense },
+                      styles.itemRow,
+                      idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
                     ]}
                   >
-                    {formatPaise(e.amountPaise, currency)}
-                  </Text>
-                </View>
-              );
-            })
-          )}
-        </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>
+                        {e.note || label}
+                      </Text>
+                      <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                        {label} • {e.paymentMode} • {e.date}
+                        {formatTime(e.createdAt) ? ` • ${formatTime(e.createdAt)}` : ''}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.itemAmt,
+                        { color: positiveForYou ? theme.income : theme.expense },
+                      ]}
+                    >
+                      {formatPaise(e.amountPaise, currency)}
+                    </Text>
+                  </View>
+                );
+              })
+            )}
+          </View>
+        )}
 
         {/* Add Khata Entry Modal */}
         <Modal
@@ -402,9 +649,11 @@ export function KhataScreen({
                   { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
                 ]}
               />
-              {accounts.length > 0 ? (
+              {accounts.filter((a) => a.name.trim().toLowerCase() !== 'bank / upi').length > 0 ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                  {accounts.map((acc) => {
+                  {accounts
+                    .filter((a) => a.name.trim().toLowerCase() !== 'bank / upi')
+                    .map((acc) => {
                     const active = entryAccountId === acc.id;
                     return (
                       <Pressable
@@ -439,25 +688,30 @@ export function KhataScreen({
                 </ScrollView>
               ) : (
                 <View style={{ flexDirection: 'row', gap: 8 }}>
-                  {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => (
+                  {(
+                    [
+                      { id: 'Cash' as PaymentMode, label: 'Cash' },
+                      { id: 'UPI' as PaymentMode, label: 'Bank' },
+                    ]
+                  ).map((m) => (
                     <Pressable
-                      key={m}
-                      onPress={() => setEntryMode(m)}
+                      key={m.id}
+                      onPress={() => setEntryMode(m.id)}
                       style={[
                         styles.modeChip,
                         {
-                          backgroundColor: entryMode === m ? theme.mainComp : theme.bgSubtle,
-                          borderColor: entryMode === m ? theme.mainComp : theme.border,
+                          backgroundColor: entryMode === m.id ? theme.mainComp : theme.bgSubtle,
+                          borderColor: entryMode === m.id ? theme.mainComp : theme.border,
                         },
                       ]}
                     >
                       <Text
                         style={[
                           styles.modeText,
-                          { color: entryMode === m ? theme.mainCompText : theme.textPrimary },
+                          { color: entryMode === m.id ? theme.mainCompText : theme.textPrimary },
                         ]}
                       >
-                        {m}
+                        {m.label}
                       </Text>
                     </Pressable>
                   ))}
@@ -495,94 +749,132 @@ export function KhataScreen({
             </View>
           </View>
         </Modal>
+
+        {/* New Split Group Modal (mounted inside Split Expense) */}
+        <Modal
+          visible={groupModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setGroupModal(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View
+              style={[
+                styles.modalCard,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                New Split Group
+              </Text>
+              <TextInput
+                value={groupName}
+                onChangeText={setGroupName}
+                autoFocus
+                placeholder="Group name (e.g. Goa Trip, Flatmates)"
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+              <Pressable
+                onPress={() => {
+                  setGroupModal(false);
+                  openContactsPicker('group');
+                }}
+                style={[
+                  styles.saveHandleBtn,
+                  {
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    paddingVertical: 10,
+                    backgroundColor: theme.bgSubtle,
+                    borderWidth: 1,
+                    borderColor: theme.mainComp,
+                  },
+                ]}
+              >
+                <Ionicons name="people-outline" size={16} color={theme.mainComp} />
+                <Text style={[styles.modalBtnText, { color: theme.mainComp }]}>
+                  + Add Members from Contacts
+                </Text>
+              </Pressable>
+              {groupDraftMembers.length > 0 && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {groupDraftMembers.map((m) => (
+                    <Pressable
+                      key={`gm-${m.phone}`}
+                      onPress={() =>
+                        setGroupDraftMembers((prev) => prev.filter((x) => x.phone !== m.phone))
+                      }
+                      style={[
+                        styles.modeChip,
+                        {
+                          flex: 0,
+                          paddingHorizontal: 10,
+                          backgroundColor: theme.mainComp,
+                          borderColor: theme.mainComp,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.modeText, { color: theme.mainCompText }]}>
+                        {m.name} ✕
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+              <View style={styles.modalActions}>
+                <Pressable
+                  onPress={() => setGroupModal(false)}
+                  style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  onPress={async () => {
+                    if (!groupName.trim() || !onCreateGroup) return;
+                    const g = await onCreateGroup({ workspaceId, name: groupName.trim() });
+                    setSplitGroupId(g.id);
+                    for (const m of groupDraftMembers) {
+                      await addPhoneMember(m.name, m.phone);
+                    }
+                    setGroupName('');
+                    setGroupDraftMembers([]);
+                    setGroupModal(false);
+                  }}
+                  style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Create</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
       </View>
     );
   }
 
   if (splitModal) {
-    const verifiedPeople = people.filter((p) => !p.isGuest && (p.handle || p.publicCode));
-    const handleAddMemberInline = async () => {
-      const raw = splitMemberInput.trim();
-      if (!raw) {
-        setSplitError('Enter a @username or 8-digit Tracker ID.');
-        return;
-      }
-      const parsed = parseTrackerQrOrLink(raw);
-      if (parsed.kind === 'upi_rejected') {
-        setSplitError(parsed.message);
-        return;
-      }
-      if (parsed.kind === 'invalid') {
-        setSplitInvitePendingName(raw);
-        setSplitError(
-          `"${raw}" does not have a Tracker ID or @username yet. Share an invite link first so they can join Tracker.`
-        );
-        return;
-      }
-      if (
-        (parsed.kind === 'tracker_handle' && userHandle && parsed.handle === userHandle.toLowerCase()) ||
-        (parsed.kind === 'tracker_code' && effectivePublicCode && parsed.publicCode === effectivePublicCode)
-      ) {
-        setSplitError('You cannot add your own Tracker ID as another member.');
-        return;
-      }
-      setSplitInvitePendingName('');
-      setSplitError('');
-      const match = verifiedPeople.find(
-        (p) =>
-          (parsed.kind === 'tracker_handle' && p.handle === parsed.handle) ||
-          (parsed.kind === 'tracker_code' && p.publicCode === parsed.publicCode)
-      );
-      if (match) {
-        setSplitSelectedIds((prev) => (prev.includes(match.id) ? prev : [...prev, match.id]));
-        setSplitMemberInput('');
-        return;
-      }
-      // Verify the Tracker ID / @username actually exists on Tracker before adding
-      const remote = await lookupTrackerIdentity(
-        parsed.kind === 'tracker_handle'
-          ? { handle: parsed.handle }
-          : { publicCode: parsed.publicCode }
-      );
-      if (!remote) {
-        setSplitInvitePendingName(raw);
-        setSplitError(
-          `No Tracker user found with "${raw}". Check the ID or invite them to Tracker first.`
-        );
-        return;
-      }
-      const created = await onAddPerson({
-        workspaceId,
-        name: remote.displayName,
-        handle: remote.userHandle,
-        publicCode: remote.publicCode,
-        isGuest: false,
-      });
-      setSplitSelectedIds((prev) => [...prev, created.id]);
-      setSplitMemberInput('');
-    };
-
     return (
       <View style={styles.container}>
         <View style={styles.rowBetween}>
           <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>Split Expense</Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            {onCreateGroup && (
-              <Pressable
-                onPress={() => setGroupModal(true)}
-                style={[styles.backBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
-              >
-                <Text style={[styles.backText, { color: theme.mainComp }]}>+ Group</Text>
-              </Pressable>
-            )}
+          {onCreateGroup && (
             <Pressable
-              onPress={() => setSplitModal(false)}
+              onPress={() => {
+                setGroupName('');
+                setGroupDraftMembers([]);
+                setGroupModal(true);
+              }}
               style={[styles.backBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
             >
-              <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
-              <Text style={[styles.backText, { color: theme.textPrimary }]}>Back</Text>
+              <Text style={[styles.backText, { color: theme.mainComp }]}>+ Group</Text>
             </Pressable>
-          </View>
+          )}
         </View>
 
         <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
@@ -671,40 +963,49 @@ export function KhataScreen({
             ]}
           />
 
-          {/* Inline Member Input + Add Member Button */}
-          <View style={{ gap: 6 }}>
+          {/* Pick Friends directly from Contacts */}
+          <View style={{ gap: 8 }}>
             <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-              SPLIT WITH (TRACKER @USERNAME OR 8-DIGIT ID)
+              SPLIT WITH FRIENDS
             </Text>
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-              <TextInput
-                value={splitMemberInput}
-                onChangeText={(t) => {
-                  setSplitMemberInput(t);
-                  setSplitInvitePendingName('');
-                  setSplitError('');
-                }}
-                autoCapitalize="none"
-                placeholder="@username or 5826 1409"
-                placeholderTextColor={theme.textSecondary}
-                style={[
-                  styles.input,
-                  { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-                ]}
-              />
+            <Pressable
+              onPress={() => openContactsPicker('split')}
+              style={[
+                styles.saveHandleBtn,
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  paddingVertical: 11,
+                  paddingHorizontal: 14,
+                  backgroundColor: theme.bgSubtle,
+                  borderWidth: 1,
+                  borderColor: theme.mainComp,
+                },
+              ]}
+            >
+              <Ionicons name="people-outline" size={16} color={theme.mainComp} />
+              <Text style={[styles.modalBtnText, { color: theme.mainComp }]}>
+                + Pick from Contacts
+              </Text>
+            </Pressable>
+            {contactsDeniedForever ? (
               <Pressable
-                onPress={handleAddMemberInline}
-                style={[styles.saveHandleBtn, { paddingVertical: 12, backgroundColor: theme.mainComp }]}
+                onPress={() => Linking.openSettings()}
+                style={[styles.modeChip, { flex: 0, alignSelf: 'flex-start', paddingHorizontal: 12, borderColor: theme.mainComp }]}
               >
-                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>+ Add member</Text>
+                <Text style={[styles.modeText, { color: theme.mainComp }]}>
+                  Open App Settings for Contacts
+                </Text>
               </Pressable>
-            </View>
+            ) : null}
           </View>
 
           {splitInvitePendingName ? (
             <View style={[styles.sharePreviewBox, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}>
               <Text style={[styles.itemSub, { color: theme.textPrimary }]}>
-                {splitInvitePendingName} needs a Tracker ID or @username before splitting. Share your invite link first:
+                {splitInvitePendingName} is not on Tracker yet. Invite them first so they can see this split when they join:
               </Text>
               <Pressable
                 onPress={async () => {
@@ -716,11 +1017,15 @@ export function KhataScreen({
                       contextLabel: splitTitle.trim() || 'Shared Expense',
                     }),
                   }).catch(() => {});
+                  const nextInv: Record<number, boolean> = { ...invitedIds };
+                  for (const id of splitSelectedIds) nextInv[id] = true;
+                  setInvitedIds(nextInv);
+                  setSplitInvitePendingName('');
                 }}
                 style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp, flex: 0 }]}
               >
                 <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
-                  Share Invite Link
+                  Invite {splitInvitePendingName} First
                 </Text>
               </Pressable>
             </View>
@@ -730,7 +1035,7 @@ export function KhataScreen({
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
               {verifiedPeople.map((p) => {
                 const selected = splitSelectedIds.includes(p.id);
-                const tag = p.handle ? `@${p.handle}` : p.publicCode ? formatPublicCode(p.publicCode) : '';
+                const tag = p.phone ? `•••• ${p.phone.slice(-4)}` : p.handle ? `@${p.handle}` : '';
                 return (
                   <Pressable
                     key={`split-${p.id}`}
@@ -763,7 +1068,20 @@ export function KhataScreen({
             </View>
           )}
 
-          {groups.length > 0 && (
+          {splitSelectedIds.length >= 2 && onCreateGroup && (
+            <TextInput
+              value={autoGroupName}
+              onChangeText={setAutoGroupName}
+              placeholder="Group name (optional — auto-creates group)"
+              placeholderTextColor={theme.textSecondary}
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+              ]}
+            />
+          )}
+
+          {splitTxnId === null && groups.length > 0 && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
               <Pressable
                 onPress={() => setSplitGroupId(null)}
@@ -806,9 +1124,11 @@ export function KhataScreen({
             </ScrollView>
           )}
 
-          {accounts.length > 0 && (
+          {splitTxnId === null && accounts.filter((a) => a.name.trim().toLowerCase() !== 'bank / upi').length > 0 && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {accounts.map((acc) => {
+              {accounts
+                .filter((a) => a.name.trim().toLowerCase() !== 'bank / upi')
+                .map((acc) => {
                 const active = splitAccountId === acc.id;
                 return (
                   <Pressable
@@ -838,7 +1158,7 @@ export function KhataScreen({
             </ScrollView>
           )}
 
-          {categories.length > 0 && (
+          {splitTxnId === null && categories.length > 0 && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
               {categories.map((c) => {
                 const active = splitCategoryId === c.id;
@@ -1032,12 +1352,26 @@ export function KhataScreen({
                   return;
                 }
                 if (selectedPeople.length === 0) {
-                  setSplitError('Add at least one friend with a Tracker ID or @username.');
+                  setSplitError('Pick at least one friend from Contacts.');
                   return;
                 }
                 if (splitTxnId !== null && !onConvertTransactionToSplit) return;
                 if (splitTxnId === null && !onRecordSplit) return;
                 setSplitError('');
+                let resolvedGroupId = splitGroupId;
+                if (
+                  selectedPeople.length >= 2 &&
+                  autoGroupName.trim() &&
+                  onCreateGroup
+                ) {
+                  const createdGrp = await onCreateGroup({
+                    workspaceId,
+                    name: autoGroupName.trim(),
+                  });
+                  resolvedGroupId = createdGrp.id;
+                  setSplitGroupId(createdGrp.id);
+                  setAutoGroupName('');
+                }
                 const toVal = (raw: string | undefined) => {
                   const n = parseFloat(raw ?? '') || 0;
                   return splitMethod === 'exact' ? toPaise(n) : n;
@@ -1047,7 +1381,7 @@ export function KhataScreen({
                     await onConvertTransactionToSplit({
                       workspaceId,
                       transactionId: splitTxnId,
-                      groupId: splitGroupId,
+                      groupId: resolvedGroupId,
                       title: splitTitle.trim() || 'Shared Expense',
                       method: splitMethod,
                       includeYou: splitIncludeYou,
@@ -1061,7 +1395,7 @@ export function KhataScreen({
                   } else if (onRecordSplit) {
                     await onRecordSplit({
                       workspaceId,
-                      groupId: splitGroupId,
+                      groupId: resolvedGroupId,
                       title: splitTitle.trim() || 'Shared Expense',
                       totalRupees: fromPaise(totalPaise),
                       method: splitMethod,
@@ -1089,6 +1423,214 @@ export function KhataScreen({
             </Pressable>
           </View>
         </View>
+
+        {/* Phone Contacts Picker Modal */}
+        <Modal
+          visible={contactPickerOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setContactPickerOpen(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border, maxHeight: '75%' }]}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Pick Contact</Text>
+                <Pressable onPress={() => setContactPickerOpen(false)}>
+                  <Ionicons name="close" size={20} color={theme.textSecondary} />
+                </Pressable>
+              </View>
+              <TextInput
+                value={contactQuery}
+                onChangeText={setContactQuery}
+                placeholder="Search name or phone..."
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+              <ScrollView style={{ maxHeight: 300 }}>
+                {deviceContacts
+                  .filter((c) => {
+                    const q = contactQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    return c.name.toLowerCase().includes(q) || c.phone.includes(q);
+                  })
+                  .slice(0, 80)
+                  .map((c) => {
+                    const checked = Boolean(multiSelectedContacts[c.phone]);
+                    return (
+                      <Pressable
+                        key={c.id}
+                        onPress={() => {
+                          setMultiSelectedContacts((prev) => {
+                            const next = { ...prev };
+                            if (next[c.phone]) delete next[c.phone];
+                            else next[c.phone] = { name: c.name, phone: c.phone };
+                            return next;
+                          });
+                        }}
+                        style={[styles.rowBetween, { paddingVertical: 10, borderTopWidth: 1, borderTopColor: theme.border }]}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>{c.name}</Text>
+                          <Text style={[styles.itemSub, { color: theme.textSecondary }]}>•••• {c.phone.slice(-4)}</Text>
+                        </View>
+                        <Ionicons
+                          name={checked ? 'checkbox' : 'square-outline'}
+                          size={22}
+                          color={checked ? theme.mainComp : theme.textSecondary}
+                        />
+                      </Pressable>
+                    );
+                  })}
+              </ScrollView>
+              <View style={styles.modalActions}>
+                <Pressable
+                  onPress={() => setContactPickerOpen(false)}
+                  style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  onPress={async () => {
+                    const picked = Object.values(multiSelectedContacts);
+                    setContactPickerOpen(false);
+                    if (picked.length === 0) return;
+                    if (contactPickerTarget === 'group') {
+                      setGroupDraftMembers((prev) => {
+                        const existingPhones = new Set(prev.map((m) => m.phone));
+                        const merged = [...prev];
+                        for (const p of picked) {
+                          if (!existingPhones.has(p.phone)) merged.push(p);
+                        }
+                        return merged;
+                      });
+                      setTimeout(() => setGroupModal(true), 160);
+                    } else {
+                      for (const p of picked) {
+                        await addPhoneMember(p.name, p.phone);
+                      }
+                      if (picked.length >= 2 && !autoGroupName.trim()) {
+                        setAutoGroupName(`${picked[0].name.split(' ')[0]} & ${picked.length - 1} more`);
+                      }
+                    }
+                  }}
+                  style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                    Add Selected ({Object.keys(multiSelectedContacts).length})
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* New Split Group Modal (mounted inside Split Expense) */}
+        <Modal
+          visible={groupModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setGroupModal(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View
+              style={[
+                styles.modalCard,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                New Split Group
+              </Text>
+              <TextInput
+                value={groupName}
+                onChangeText={setGroupName}
+                autoFocus
+                placeholder="Group name (e.g. Goa Trip, Flatmates)"
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+              <Pressable
+                onPress={() => {
+                  setGroupModal(false);
+                  openContactsPicker('group');
+                }}
+                style={[
+                  styles.saveHandleBtn,
+                  {
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    paddingVertical: 10,
+                    backgroundColor: theme.bgSubtle,
+                    borderWidth: 1,
+                    borderColor: theme.mainComp,
+                  },
+                ]}
+              >
+                <Ionicons name="people-outline" size={16} color={theme.mainComp} />
+                <Text style={[styles.modalBtnText, { color: theme.mainComp }]}>
+                  + Add Members from Contacts
+                </Text>
+              </Pressable>
+              {groupDraftMembers.length > 0 && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {groupDraftMembers.map((m) => (
+                    <Pressable
+                      key={`gm-${m.phone}`}
+                      onPress={() =>
+                        setGroupDraftMembers((prev) => prev.filter((x) => x.phone !== m.phone))
+                      }
+                      style={[
+                        styles.modeChip,
+                        {
+                          flex: 0,
+                          paddingHorizontal: 10,
+                          backgroundColor: theme.mainComp,
+                          borderColor: theme.mainComp,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.modeText, { color: theme.mainCompText }]}>
+                        {m.name} ✕
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+              <View style={styles.modalActions}>
+                <Pressable
+                  onPress={() => setGroupModal(false)}
+                  style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  onPress={async () => {
+                    if (!groupName.trim() || !onCreateGroup) return;
+                    const g = await onCreateGroup({ workspaceId, name: groupName.trim() });
+                    setSplitGroupId(g.id);
+                    for (const m of groupDraftMembers) {
+                      await addPhoneMember(m.name, m.phone);
+                    }
+                    setGroupName('');
+                    setGroupDraftMembers([]);
+                    setGroupModal(false);
+                  }}
+                  style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Create</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
       </View>
     );
   }
@@ -1097,34 +1639,9 @@ export function KhataScreen({
     <View style={styles.container}>
       <View style={styles.topHeader}>
         <View style={styles.rowBetween}>
-          <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>Split</Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Pressable
-              onPress={() => {
-                setHandleInput(userHandle);
-                setHandleError('');
-                setSharePreviewOpen(false);
-                setQrModal(true);
-              }}
-              style={[
-                styles.backBtn,
-                { backgroundColor: theme.bgCard, borderColor: theme.border },
-              ]}
-            >
-              <Ionicons name="qr-code-outline" size={15} color={theme.mainComp} />
-              <Text style={[styles.backText, { color: theme.mainComp }]}>My QR</Text>
-            </Pressable>
-            <Pressable
-              onPress={onBack}
-              style={[
-                styles.backBtn,
-                { backgroundColor: theme.bgCard, borderColor: theme.border },
-              ]}
-            >
-              <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
-              <Text style={[styles.backText, { color: theme.textPrimary }]}>Home</Text>
-            </Pressable>
-          </View>
+          <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>
+            {mode === 'khata' ? 'Khata' : 'Split'}
+          </Text>
         </View>
       </View>
 
@@ -1155,11 +1672,12 @@ export function KhataScreen({
         </View>
       </View>
 
-      {/* Equal-width Primary Split Actions */}
+      {/* Section-Specific Primary Actions (Split and Khata kept strictly separate) */}
       <View style={{ flexDirection: 'row', gap: 10 }}>
-        {onRecordSplit && (
+        {mode === 'split' && onRecordSplit && (
           <Pressable
             onPress={() => {
+              setSplitTxnId(null);
               setSplitSelectedIds([]);
               setSplitMemberInput('');
               setSplitInvitePendingName('');
@@ -1181,28 +1699,72 @@ export function KhataScreen({
             </Text>
           </Pressable>
         )}
-        <Pressable
-          onPress={() => setAddPersonModal(true)}
-          style={[
-            styles.addBtn,
-            {
-              flex: 1,
-              justifyContent: 'center',
-              paddingVertical: 11,
-              backgroundColor: theme.bgCard,
-              borderWidth: 1,
-              borderColor: theme.border,
-            },
-          ]}
-        >
-          <Ionicons name="person-add-outline" size={15} color={theme.textPrimary} />
-          <Text style={[styles.addBtnText, { color: theme.textPrimary }]}>
-            Add friend
-          </Text>
-        </Pressable>
+        {mode === 'khata' && (
+          <Pressable
+            onPress={() => setLendBorrowModal(true)}
+            style={[
+              styles.addBtn,
+              { flex: 1, justifyContent: 'center', paddingVertical: 12, backgroundColor: theme.mainComp },
+            ]}
+          >
+            <Ionicons name="swap-horizontal-outline" size={15} color={theme.mainCompText} />
+            <Text style={[styles.addBtnText, { color: theme.mainCompText }]}>
+              Give / Borrow
+            </Text>
+          </Pressable>
+        )}
+        {mode === 'split' && (
+          <Pressable
+            onPress={() => setAddPersonModal(true)}
+            style={[
+              styles.addBtn,
+              {
+                flex: 1,
+                justifyContent: 'center',
+                paddingVertical: 11,
+                backgroundColor: theme.bgCard,
+                borderWidth: 1,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            <Ionicons name="person-add-outline" size={15} color={theme.textPrimary} />
+            <Text style={[styles.addBtnText, { color: theme.textPrimary }]}>
+              Add friend
+            </Text>
+          </Pressable>
+        )}
       </View>
 
-      {people.length > 0 && (
+      {mode === 'split' && groups.length > 0 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+          {groups.map((g) => (
+            <Pressable
+              key={`grp-chat-${g.id}`}
+              onPress={() => openGroupChat(g)}
+              style={[
+                styles.modeChip,
+                {
+                  flex: 0,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 12,
+                  backgroundColor: theme.bgCard,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <Ionicons name="chatbubbles-outline" size={14} color={theme.mainComp} />
+              <Text style={[styles.modeText, { color: theme.textPrimary }]}>
+                {g.name} • Chat
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+
+      {mode === 'split' && people.length > 0 && (
         <Pressable
           onPress={() => setLendBorrowModal(true)}
           style={[
@@ -1213,11 +1775,11 @@ export function KhataScreen({
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Ionicons name="swap-horizontal-outline" size={16} color={theme.mainComp} />
             <Text style={[styles.secondaryActionText, { color: theme.textPrimary }]}>
-              Lend or borrow
+              Give / Borrow
             </Text>
           </View>
           <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-            Record 1-on-1 loan →
+            Open →
           </Text>
         </Pressable>
       )}
@@ -1371,47 +1933,66 @@ export function KhataScreen({
             ]}
           >
             <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
-              Add Friend or Guest
+              Add Friend from Contacts
             </Text>
-            <TextInput
-              value={personName}
-              onChangeText={(t) => {
-                setPersonName(t);
-                setPersonError('');
+            <Pressable
+              onPress={async () => {
+                try {
+                  const perm = await Contacts.requestPermissionsAsync();
+                  if (perm.status !== 'granted') {
+                    setPersonError('Contacts permission denied. Please allow Contacts access.');
+                    return;
+                  }
+                  const res = await Contacts.getContactsAsync({
+                    fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
+                  });
+                  const list: Array<{ id: string; name: string; phone: string }> = [];
+                  const seen = new Set<string>();
+                  for (const c of res.data || []) {
+                    const num = c.phoneNumbers?.[0]?.number;
+                    if (!num) continue;
+                    const digits = num.replace(/\D+/g, '');
+                    if (digits.length < 7) continue;
+                    const norm = normalizePhoneE164(num, personCountryCode) || digits.slice(-10);
+                    if (seen.has(norm)) continue;
+                    seen.add(norm);
+                    list.push({
+                      id: c.id || norm,
+                      name: c.name || 'Contact',
+                      phone: norm,
+                    });
+                  }
+                  list.sort((a, b) => a.name.localeCompare(b.name));
+                  if (list.length === 0) {
+                    setPersonError('No contacts with phone numbers found.');
+                    return;
+                  }
+                  setDeviceContacts(list);
+                  setContactQuery('');
+                  setContactPickerTarget('khata');
+                  setAddPersonModal(false);
+                  setTimeout(() => setContactPickerOpen(true), 180);
+                } catch {
+                  setPersonError('Unable to open Contacts.');
+                }
               }}
-              autoFocus
-              placeholder="Display name (e.g. Rahul Patel)"
-              placeholderTextColor={theme.textSecondary}
               style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                styles.saveHandleBtn,
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  paddingVertical: 12,
+                  backgroundColor: theme.mainComp,
+                },
               ]}
-            />
-            <TextInput
-              value={personIdInput}
-              onChangeText={(t) => {
-                setPersonIdInput(t);
-                setPersonError('');
-              }}
-              autoCapitalize="none"
-              placeholder="@handle, 8-digit Tracker ID, or leave blank for Guest"
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-              ]}
-            />
-            <TextInput
-              value={personPhone}
-              onChangeText={setPersonPhone}
-              keyboardType="phone-pad"
-              placeholder="Phone note (optional)"
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-              ]}
-            />
+            >
+              <Ionicons name="people-outline" size={16} color={theme.mainCompText} />
+              <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                Pick Contact
+              </Text>
+            </Pressable>
             {personError ? (
               <Text style={[styles.errorText, { color: theme.expense }]}>
                 {personError}
@@ -1427,49 +2008,157 @@ export function KhataScreen({
               >
                 <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
               </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Shared Contacts Picker Modal for Khata */}
+      <Modal
+        visible={contactPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setContactPickerOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border, maxHeight: '75%' }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Pick Contact</Text>
+              <Pressable onPress={() => setContactPickerOpen(false)}>
+                <Ionicons name="close" size={20} color={theme.textSecondary} />
+              </Pressable>
+            </View>
+            <TextInput
+              value={contactQuery}
+              onChangeText={setContactQuery}
+              placeholder="Search name or phone..."
+              placeholderTextColor={theme.textSecondary}
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+              ]}
+            />
+            <ScrollView style={{ maxHeight: 320 }}>
+              {deviceContacts
+                .filter((c) => {
+                  const q = contactQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return c.name.toLowerCase().includes(q) || c.phone.includes(q);
+                })
+                .slice(0, 80)
+                .map((c) => (
+                  <Pressable
+                    key={`khata-c-${c.id}`}
+                    onPress={async () => {
+                      setContactPickerOpen(false);
+                      const cleanPhone = normalizePhoneE164(c.phone, personCountryCode) || c.phone;
+                      const remote = await lookupTrackerIdentity({
+                        phone10: cleanPhone.replace(/\D+/g, '').slice(-10),
+                      });
+                      const created = await onAddPerson({
+                        workspaceId,
+                        name: c.name.trim(),
+                        phone: cleanPhone,
+                        handle: remote?.userHandle || '',
+                        publicCode: remote?.publicCode || '',
+                        isGuest: !remote,
+                      });
+                      setPersonName('');
+                      setPersonPhone('');
+                      openPerson(created);
+                    }}
+                    style={[styles.rowBetween, { paddingVertical: 10, borderTopWidth: 1, borderTopColor: theme.border }]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>{c.name}</Text>
+                      <Text style={[styles.itemSub, { color: theme.textSecondary }]}>•••• {c.phone.slice(-4)}</Text>
+                    </View>
+                    <Ionicons name="add-circle-outline" size={20} color={theme.mainComp} />
+                  </Pressable>
+                ))}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Split Group Local Text Chat Modal */}
+      <Modal
+        visible={groupChatGroup !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setGroupChatGroup(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border, maxHeight: '78%' }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                {groupChatGroup?.name || 'Group'} Chat
+              </Text>
+              <Pressable onPress={() => setGroupChatGroup(null)}>
+                <Ionicons name="close" size={20} color={theme.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+              Text-only • Stored locally on your device
+            </Text>
+            <ScrollView style={{ maxHeight: 280 }} contentContainerStyle={{ gap: 8 }}>
+              {groupChatMessages.length === 0 ? (
+                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                  No messages in this group yet.
+                </Text>
+              ) : (
+                groupChatMessages.map((m) => (
+                  <View
+                    key={m.id}
+                    style={{
+                      alignSelf: 'flex-end',
+                      maxWidth: '85%',
+                      backgroundColor: theme.bgSubtle,
+                      borderRadius: 14,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontFamily: FONTS.semiBold, color: theme.textPrimary }}>
+                      {m.message}
+                    </Text>
+                    <Text style={{ fontSize: 10, fontFamily: FONTS.medium, color: theme.textSecondary, marginTop: 2 }}>
+                      {m.senderName} • {formatTime(m.createdAt)}
+                    </Text>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <TextInput
+                value={groupChatInput}
+                onChangeText={setGroupChatInput}
+                placeholder="Write a message..."
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.input,
+                  { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
               <Pressable
                 onPress={async () => {
-                  if (!personName.trim()) {
-                    setPersonError('Enter a name first.');
-                    return;
-                  }
-                  let handle = '';
-                  let code = '';
-                  let isGuest = true;
-                  if (personIdInput.trim()) {
-                    const parsed = parseTrackerQrOrLink(personIdInput);
-                    if (parsed.kind === 'upi_rejected' || parsed.kind === 'invalid') {
-                      setPersonError(parsed.message);
-                      return;
-                    }
-                    if (parsed.kind === 'tracker_handle') {
-                      handle = parsed.handle;
-                      isGuest = false;
-                    } else if (parsed.kind === 'tracker_code') {
-                      code = parsed.publicCode;
-                      isGuest = false;
-                    }
-                  }
-                  const created = await onAddPerson({
+                  if (!groupChatGroup) return;
+                  const text = groupChatInput.trim();
+                  if (!text) return;
+                  await addLocalChatMessage({
                     workspaceId,
-                    name: personName.trim(),
-                    phone: personPhone.trim(),
-                    handle,
-                    publicCode: code,
-                    isGuest,
+                    channelType: 'split_group',
+                    channelId: groupChatGroup.id,
+                    senderName: userName || 'You',
+                    message: text,
                   });
-                  setPersonName('');
-                  setPersonPhone('');
-                  setPersonIdInput('');
-                  setPersonError('');
-                  setAddPersonModal(false);
-                  openPerson(created);
+                  setGroupChatInput('');
+                  const msgs = await getLocalChatMessages('split_group', groupChatGroup.id).catch(() => []);
+                  setGroupChatMessages(msgs);
                 }}
-                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+                style={[styles.saveHandleBtn, { backgroundColor: theme.mainComp }]}
               >
-                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
-                  {personIdInput.trim() ? 'Add Friend' : 'Add Guest'}
-                </Text>
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Send</Text>
               </Pressable>
             </View>
           </View>
@@ -1661,12 +2350,12 @@ export function KhataScreen({
             ]}
           >
             <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
-              Lend or Borrow
+              Give or Borrow
             </Text>
             <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
-              Pick a friend to record a loan, borrowing, or repayment.
+              Pick a friend or add a new one by phone number.
             </Text>
-            <ScrollView style={{ maxHeight: 260 }} contentContainerStyle={{ gap: 8 }}>
+            <ScrollView style={{ maxHeight: 240 }} contentContainerStyle={{ gap: 8 }}>
               {people.map((p) => (
                 <Pressable
                   key={`lb-${p.id}`}
@@ -1692,12 +2381,23 @@ export function KhataScreen({
                 </Pressable>
               ))}
             </ScrollView>
-            <Pressable
-              onPress={() => setLendBorrowModal(false)}
-              style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border, flex: 0 }]}
-            >
-              <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Close</Text>
-            </Pressable>
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setLendBorrowModal(false)}
+                style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Close</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setLendBorrowModal(false);
+                  setAddPersonModal(true);
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>+ Add Friend</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </Modal>

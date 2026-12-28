@@ -47,9 +47,7 @@ interface AccountsScreenProps {
 const ACCOUNT_KINDS: Array<{ id: AccountKind; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
   { id: 'bank', label: 'Bank', icon: 'business-outline' },
   { id: 'cash', label: 'Cash', icon: 'cash-outline' },
-  { id: 'savings', label: 'Savings', icon: 'wallet-outline' },
   { id: 'credit_card', label: 'Credit Card', icon: 'card-outline' },
-  { id: 'wallet', label: 'Wallet', icon: 'phone-portrait-outline' },
 ];
 
 export function AccountsScreen({
@@ -126,16 +124,6 @@ export function AccountsScreen({
   return (
     <View style={styles.container}>
       <View style={styles.topHeader}>
-        <Pressable
-          onPress={onBack}
-          style={[
-            styles.backBtn,
-            { backgroundColor: theme.bgCard, borderColor: theme.border },
-          ]}
-        >
-          <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
-          <Text style={[styles.backText, { color: theme.textPrimary }]}>Back</Text>
-        </Pressable>
         <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>Accounts</Text>
       </View>
 
@@ -211,7 +199,9 @@ export function AccountsScreen({
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        {accounts.map((acc, idx) => {
+        {accounts
+          .filter((acc) => acc.name.trim().toLowerCase() !== 'bank / upi')
+          .map((acc, idx) => {
           const icon =
             ACCOUNT_KINDS.find((k) => k.id === acc.kind)?.icon ?? 'wallet-outline';
           return (
@@ -230,15 +220,14 @@ export function AccountsScreen({
                   {acc.name}
                 </Text>
                 <Text style={[styles.accMeta, { color: theme.textSecondary }]}>
-                  {acc.kind.replace('_', ' ').toUpperCase()}
+                  {acc.kind === 'credit_card'
+                    ? 'Card'
+                    : acc.kind === 'cash'
+                    ? 'Cash'
+                    : acc.kind === 'wallet'
+                    ? 'Wallet'
+                    : 'Bank'}
                   {acc.maskedId ? ` • •••• ${acc.maskedId}` : ''}
-                </Text>
-                <Text style={[styles.accMeta, { color: acc.balanceSource === 'sms_confirmed' ? theme.income : theme.textSecondary }]}>
-                  {acc.balanceSource === 'sms_confirmed'
-                    ? 'Updated via SMS'
-                    : acc.balanceSource === 'manual'
-                    ? 'Confirmed manually'
-                    : 'Estimated'}
                 </Text>
               </View>
               <View style={{ alignItems: 'flex-end', gap: 4 }}>
@@ -670,7 +659,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
   },
   heroAmount: { fontSize: 32, fontFamily: FONTS.extraBold },
-  heroActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  heroActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 4 },
   heroBtn: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -5,6 +5,7 @@ import {
   AppState,
   BackHandler,
   DeviceEventEmitter,
+  LayoutAnimation,
   Linking,
   Modal,
   Platform,
@@ -13,6 +14,7 @@ import {
   StyleSheet,
   Text,
   ToastAndroid,
+  UIManager,
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -83,9 +85,11 @@ import {
   discoverAccountsFromMessages,
   extractAvailableBalancePaise,
   extractBankAccountHint,
+  isBlockedMoneyHold,
 } from './src/domain/bankBalanceParser';
 import { resolveAutoCategoryMatch } from './src/utils/categoryMatcher';
 import { generatePublicCode } from './src/domain/identity';
+import { formatPhoneDisplay } from './src/domain/phone';
 import { DARK_THEME, LIGHT_THEME } from './src/theme/colors';
 import { FONTS } from './src/theme/fonts';
 import {
@@ -105,7 +109,14 @@ import {
   Transaction,
   Workspace,
 } from './src/types';
-import { matchDebitToPlannedBill, type SalaryPlanConfig } from './src/domain/salaryPlan';
+import {
+  classifyTransactionPlanBucket,
+  getSalaryCycleRange,
+  matchDebitToPlannedBill,
+  type PlanBucketType,
+  type SalaryPlanConfig,
+} from './src/domain/salaryPlan';
+import { getSpendingContributionPaise } from './src/domain/financialSummary';
 import { useDoubleShake } from './src/hooks/useDoubleShake';
 import {
   canDrawOverlays,
@@ -114,6 +125,7 @@ import {
   getShakeSensitivity,
   hasSmsPermissions,
   isNotificationListenerEnabled,
+  scanRecentBankAccountSms,
   scanRecentPaymentSms,
   ShakeSensitivity,
   startNativeGestureService,
@@ -133,6 +145,7 @@ import { PlanScreen } from './src/screens/PlanScreen';
 import { KhataScreen } from './src/screens/KhataScreen';
 import { InvestmentsScreen } from './src/screens/InvestmentsScreen';
 import { AddTransactionScreen } from './src/screens/AddTransactionScreen';
+import { CategoryTransactionsScreen } from './src/screens/CategoryTransactionsScreen';
 import { QuickAddModal } from './src/components/QuickAddModal';
 import { NewCategoryModal } from './src/components/NewCategoryModal';
 import { ShortcutPopupModal } from './src/components/ShortcutPopupModal';
@@ -154,7 +167,15 @@ function TackerAppContent() {
   const [ready, setReady] = useState(false);
   const dbReadyRef = useRef(false);
   const [activeTab, setActiveTab] = useState<ScreenTab>('home');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
+  const [selectedPlanBucket, setSelectedPlanBucket] = useState<PlanBucketType | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+      UIManager.setLayoutAnimationEnabledExperimental(true);
+    }
+  }, []);
 
   const [settings, setSettings] = useState<AppSettings>({
     themeMode: 'light',
@@ -251,6 +272,11 @@ function TackerAppContent() {
         ]);
         for (const item of pending) {
           if (item.amount > 0) {
+            const rawText = `${item.note ?? ''} ${item.merchantHint ?? ''}`;
+            if (isBlockedMoneyHold(rawText)) {
+              // Blocked mandate/IPO hold is not a debit yet; skip until actual debit SMS arrives
+              continue;
+            }
             const eventCreatedAt =
               typeof item.eventTimeMs === 'number' && item.eventTimeMs > 0
                 ? new Date(item.eventTimeMs).toISOString()
@@ -484,7 +510,28 @@ function TackerAppContent() {
   };
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const drawerAnim = useRef(new Animated.Value(0)).current;
   const [pendingSalaryPrefill, setPendingSalaryPrefill] = useState<number | null>(null);
+  const [splitTargetTxn, setSplitTargetTxn] = useState<Transaction | null>(null);
+
+  const openSidebar = useCallback(() => {
+    setSidebarOpen(true);
+    drawerAnim.setValue(0);
+    Animated.spring(drawerAnim, {
+      toValue: 1,
+      friction: 9,
+      tension: 65,
+      useNativeDriver: true,
+    }).start();
+  }, [drawerAnim]);
+
+  const closeSidebar = useCallback(() => {
+    Animated.timing(drawerAnim, {
+      toValue: 0,
+      duration: 180,
+      useNativeDriver: true,
+    }).start(() => setSidebarOpen(false));
+  }, [drawerAnim]);
   const tabHistoryRef = useRef<ScreenTab[]>(['home']);
   const lastBackPressRef = useRef<number>(0);
 
@@ -504,6 +551,7 @@ function TackerAppContent() {
         }
       }
     }
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setActiveTab(tab);
     tabFade.setValue(0.35);
     tabSlide.setValue(10);
@@ -521,6 +569,22 @@ function TackerAppContent() {
       }),
     ]).start();
   }, [activeTab, scrollY, tabFade, tabSlide]);
+
+  const openCategoryTransactions = useCallback(
+    (categoryId: number) => {
+      setSelectedCategoryId(categoryId);
+      switchTab('category_transactions');
+    },
+    [switchTab]
+  );
+
+  const openPlanBucketTransactions = useCallback(
+    (bucket: PlanBucketType) => {
+      setSelectedPlanBucket(bucket);
+      switchTab('plan_bucket_transactions');
+    },
+    [switchTab]
+  );
 
   const goBack = useCallback(() => {
     if (tabHistoryRef.current.length > 1) {
@@ -699,7 +763,7 @@ function TackerAppContent() {
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: headerHeight + 4,
+            paddingTop: headerHeight + 14,
             paddingBottom: 104 + insets.bottom,
           },
         ]}
@@ -722,6 +786,7 @@ function TackerAppContent() {
               pendingCount={pendingTransactions.length}
               scrollY={scrollY}
               onOpenAnalytics={() => switchTab('activity')}
+              onOpenCategory={openCategoryTransactions}
               onEditTransaction={setEditingTxn}
               onDeleteTransaction={confirmDeleteTransaction}
               onAddExpense={() => switchTab('add_expense')}
@@ -815,14 +880,18 @@ function TackerAppContent() {
                   await refreshData();
                   autoBackupIfSignedIn();
                 }}
+                onOpenBucketTransactions={openPlanBucketTransactions}
                 onBack={() => goBack()}
               />
             </View>
           )}
 
-          {activeTab === 'split' && (
+          {(activeTab === 'split' || activeTab === 'khata') && (
             <View style={styles.paddedScreen}>
               <KhataScreen
+                mode={activeTab === 'khata' ? 'khata' : 'split'}
+                initialSplitTxn={splitTargetTxn}
+                onConsumeInitialSplitTxn={() => setSplitTargetTxn(null)}
                 theme={theme}
                 currency={settings.currency}
                 workspaceId={settings.activeWorkspaceId ?? 1}
@@ -902,8 +971,19 @@ function TackerAppContent() {
                   autoBackupIfSignedIn();
                 }}
                 onScanSmsAccounts={async () => {
-                  await scanRecentPaymentSms().catch(() => 0);
-                  const items = await consumePendingQuickTransactions().catch(() => []);
+                  const smsHistory = await scanRecentBankAccountSms().catch(() => []);
+                  const items = [...smsHistory].reverse();
+                  if (items.length === 0) {
+                    await scanRecentPaymentSms().catch(() => 0);
+                    const pending = await consumePendingQuickTransactions().catch(() => []);
+                    items.push(
+                      ...pending.map((p) => ({
+                        note: p.note,
+                        merchantHint: p.merchantHint ?? '',
+                        date: p.date,
+                      }))
+                    );
+                  }
                   const discovered = discoverAccountsFromMessages(items);
                   const wsId = settings.activeWorkspaceId ?? 1;
                   for (const d of discovered) {
@@ -984,7 +1064,62 @@ function TackerAppContent() {
                 onDeleteTransaction={confirmDeleteTransaction}
                 onOpenNewCategory={() => setNewCatVisible(true)}
                 onOpenPending={() => switchTab('pending')}
+                onSelectCategory={openCategoryTransactions}
               />
+            </View>
+          )}
+
+          {activeTab === 'category_transactions' && (
+            <View style={styles.paddedScreen}>
+              <CategoryTransactionsScreen
+                theme={theme}
+                currency={settings.currency}
+                category={categories.find((c) => c.id === selectedCategoryId) ?? null}
+                categories={categories}
+                transactions={transactions}
+                onEditTransaction={setEditingTxn}
+                onBack={() => goBack()}
+              />
+            </View>
+          )}
+
+          {activeTab === 'plan_bucket_transactions' && (
+            <View style={styles.paddedScreen}>
+              {(() => {
+                const cycleRange = getSalaryCycleRange(salaryPlan?.paydayDay ?? 1, new Date());
+                const catById = new Map(categories.map((c) => [c.id, c]));
+                const cycleTxns = transactions.filter(
+                  (t) => t.date >= cycleRange.cycleStart && t.date <= cycleRange.cycleEnd
+                );
+                const bucketTxns = cycleTxns.filter((t) => {
+                  const catName = catById.get(t.categoryId)?.name ?? '';
+                  const kind = t.entryKind ?? 'expense';
+                  const bucket = classifyTransactionPlanBucket(catName, kind);
+                  if (bucket !== (selectedPlanBucket ?? 'wants')) return false;
+                  if (bucket === 'savings') {
+                    return String(kind).startsWith('investment') || getSpendingContributionPaise(t) > 0;
+                  }
+                  return getSpendingContributionPaise(t) > 0;
+                });
+                const meta =
+                  selectedPlanBucket === 'needs'
+                    ? { title: 'Essentials / Needs', emoji: '🏠', color: '#5C3A21' }
+                    : selectedPlanBucket === 'savings'
+                    ? { title: 'Savings & Investments', emoji: '💰', color: '#059669' }
+                    : { title: 'Personal / Wants', emoji: '🛍️', color: '#D97706' };
+                return (
+                  <CategoryTransactionsScreen
+                    theme={theme}
+                    currency={settings.currency}
+                    category={null}
+                    categories={categories}
+                    customBucket={{ ...meta, transactions: bucketTxns }}
+                    transactions={transactions}
+                    onEditTransaction={setEditingTxn}
+                    onBack={() => goBack()}
+                  />
+                );
+              })()}
             </View>
           )}
 
@@ -1101,6 +1236,15 @@ function TackerAppContent() {
         )}
         <View style={styles.headerInner}>
           <View style={styles.brandGroup}>
+            <Pressable
+              onPress={openSidebar}
+              style={[
+                styles.iconBtn,
+                { backgroundColor: theme.bgCard, borderColor: theme.border },
+              ]}
+            >
+              <Ionicons name="menu-outline" size={18} color={theme.mainComp} />
+            </Pressable>
             <View style={[styles.brandBadge, { backgroundColor: theme.mainComp }]}>
               <Text style={[styles.brandBadgeText, { color: theme.mainCompText }]}>
                 {settings.currency}
@@ -1116,6 +1260,8 @@ function TackerAppContent() {
                     ? 'Plan'
                     : activeTab === 'split'
                     ? 'Split'
+                    : activeTab === 'khata'
+                    ? 'Khata'
                     : activeTab === 'activity'
                     ? 'Insights'
                     : activeTab === 'transactions'
@@ -1126,24 +1272,10 @@ function TackerAppContent() {
                     ? 'Review'
                     : activeTab === 'accounts'
                     ? 'Accounts'
-                    : activeTab === 'investments'
-                    ? 'Investments'
                     : 'Settings'}
                 </Text>
               )}
             </View>
-          </View>
-
-          <View style={styles.headerActions}>
-            <Pressable
-              onPress={() => setSidebarOpen(true)}
-              style={[
-                styles.iconBtn,
-                { backgroundColor: theme.bgCard, borderColor: theme.border },
-              ]}
-            >
-              <Ionicons name="menu-outline" size={18} color={theme.mainComp} />
-            </Pressable>
           </View>
         </View>
       </View>
@@ -1317,6 +1449,10 @@ function TackerAppContent() {
           autoBackupIfSignedIn();
         }}
         onDelete={confirmDeleteTransaction}
+        onSplitTransaction={(txn) => {
+          setSplitTargetTxn(txn);
+          switchTab('split');
+        }}
       />
       <QuickAddModal
         visible={addVisible}
@@ -1362,15 +1498,23 @@ function TackerAppContent() {
         onClose={() => setDialog((d) => ({ ...d, visible: false }))}
       />
 
-      {/* Sidebar Drawer */}
+      {/* Sidebar Drawer (Left-side animated slide-in, only screens not in bottom bar) */}
       <Modal
         visible={sidebarOpen}
         transparent
-        animationType="fade"
-        onRequestClose={() => setSidebarOpen(false)}
+        animationType="none"
+        onRequestClose={closeSidebar}
       >
-        <View style={styles.drawerOverlay}>
-          <View
+        <Animated.View
+          style={[
+            styles.drawerOverlay,
+            {
+              backgroundColor: 'rgba(0,0,0,0.42)',
+              opacity: drawerAnim,
+            },
+          ]}
+        >
+          <Animated.View
             style={[
               styles.drawerPanel,
               {
@@ -1378,6 +1522,14 @@ function TackerAppContent() {
                 borderRightColor: theme.border,
                 paddingTop: insets.top + 16,
                 paddingBottom: Math.max(insets.bottom, 16),
+                transform: [
+                  {
+                    translateX: drawerAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [-280, 0],
+                    }),
+                  },
+                ],
               },
             ]}
           >
@@ -1392,10 +1544,10 @@ function TackerAppContent() {
                   {settings.userName || 'Tracker'}
                 </Text>
                 <Text style={[styles.brandSub, { color: theme.textSecondary }]} numberOfLines={1}>
-                  {settings.userHandle ? `@${settings.userHandle}` : 'Personal Finance'}
+                  {settings.userPhone ? formatPhoneDisplay(settings.userPhone) : 'Personal Finance'}
                 </Text>
               </View>
-              <Pressable onPress={() => setSidebarOpen(false)}>
+              <Pressable onPress={closeSidebar}>
                 <Ionicons name="close" size={20} color={theme.textSecondary} />
               </Pressable>
             </View>
@@ -1404,11 +1556,9 @@ function TackerAppContent() {
               {(
                 [
                   { id: 'home', label: 'Home', icon: 'home-outline' },
+                  { id: 'khata', label: 'Khata', icon: 'book-outline' },
                   { id: 'transactions', label: 'Transactions', icon: 'list-outline' },
                   { id: 'calendar', label: 'Calendar', icon: 'calendar-outline' },
-                  { id: 'activity', label: 'Insights', icon: 'pie-chart-outline' },
-                  { id: 'plan', label: 'My Plan', icon: 'wallet-outline' },
-                  { id: 'split', label: 'Split & Khata', icon: 'people-outline' },
                   {
                     id: 'pending',
                     label:
@@ -1418,7 +1568,6 @@ function TackerAppContent() {
                     icon: 'time-outline',
                   },
                   { id: 'accounts', label: 'Accounts & Balances', icon: 'card-outline' },
-                  { id: 'investments', label: 'Investments & IPOs', icon: 'trending-up-outline' },
                 ] as Array<{ id: ScreenTab; label: string; icon: keyof typeof Ionicons.glyphMap }>
               ).map((item) => {
                 const active = activeTab === item.id;
@@ -1426,7 +1575,7 @@ function TackerAppContent() {
                   <Pressable
                     key={item.id}
                     onPress={() => {
-                      setSidebarOpen(false);
+                      closeSidebar();
                       switchTab(item.id);
                     }}
                     style={[
@@ -1468,7 +1617,7 @@ function TackerAppContent() {
               </Pressable>
               <Pressable
                 onPress={() => {
-                  setSidebarOpen(false);
+                  closeSidebar();
                   switchTab('settings');
                 }}
                 style={[
@@ -1491,9 +1640,9 @@ function TackerAppContent() {
                 </Text>
               </Pressable>
             </View>
-          </View>
-          <Pressable style={{ flex: 1 }} onPress={() => setSidebarOpen(false)} />
-        </View>
+          </Animated.View>
+          <Pressable style={{ flex: 1 }} onPress={closeSidebar} />
+        </Animated.View>
       </Modal>
 
       <ShortcutPopupModal

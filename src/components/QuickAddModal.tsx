@@ -207,41 +207,111 @@ export function QuickAddModal({
               />
             </View>
 
-            {/* Payment Mode */}
+            {/* Payment (Cash or Bank Account) */}
             <View style={styles.field}>
-              <Text style={[styles.label, { color: theme.textSecondary }]}>Payment Mode</Text>
-              <View style={styles.modeRow}>
-                {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
-                  const active = paymentMode === m;
+              <Text style={[styles.label, { color: theme.textSecondary }]}>Payment</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                {(() => {
+                  const cashAcc = accounts.find((a) => a.kind === 'cash' && !a.isArchived);
+                  const bankAccs = accounts.filter(
+                    (a) =>
+                      !a.isArchived &&
+                      a.kind !== 'cash' &&
+                      a.name.trim().toLowerCase() !== 'bank / upi'
+                  );
+                  const cashActive = paymentMode === 'Cash';
                   return (
-                    <Pressable
-                      key={m}
-                      onPress={() => {
-                        setPaymentMode(m);
-                        if (!accountManuallyPickedRef.current) {
-                          setSelectedAccountId(pickAccountForMode(m, accounts));
-                        }
-                      }}
-                      style={[
-                        styles.modeChip,
-                        {
-                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                          borderColor: active ? theme.mainComp : theme.border,
-                        },
-                      ]}
-                    >
-                      <Text
+                    <>
+                      <Pressable
+                        onPress={() => {
+                          accountManuallyPickedRef.current = true;
+                          setPaymentMode('Cash');
+                          setSelectedAccountId(cashAcc?.id ?? null);
+                        }}
                         style={[
-                          styles.modeText,
-                          { color: active ? theme.mainCompText : theme.textPrimary },
+                          styles.modeChip,
+                          {
+                            flex: 0,
+                            paddingHorizontal: 14,
+                            backgroundColor: cashActive ? theme.mainComp : theme.bgSubtle,
+                            borderColor: cashActive ? theme.mainComp : theme.border,
+                          },
                         ]}
                       >
-                        {m}
-                      </Text>
-                    </Pressable>
+                        <Text
+                          style={[
+                            styles.modeText,
+                            { color: cashActive ? theme.mainCompText : theme.textPrimary },
+                          ]}
+                        >
+                          Cash
+                        </Text>
+                      </Pressable>
+                      {bankAccs.length > 0 ? (
+                        bankAccs.map((acc) => {
+                          const active = selectedAccountId === acc.id && paymentMode !== 'Cash';
+                          return (
+                            <Pressable
+                              key={acc.id}
+                              onPress={() => {
+                                accountManuallyPickedRef.current = true;
+                                setSelectedAccountId(acc.id);
+                                setPaymentMode(acc.kind === 'credit_card' ? 'Card' : 'UPI');
+                              }}
+                              style={[
+                                styles.modeChip,
+                                {
+                                  flex: 0,
+                                  paddingHorizontal: 14,
+                                  backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                  borderColor: active ? theme.mainComp : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  styles.modeText,
+                                  { color: active ? theme.mainCompText : theme.textPrimary },
+                                ]}
+                              >
+                                {acc.name}
+                                {acc.maskedId ? ` ••${acc.maskedId}` : ''}
+                              </Text>
+                            </Pressable>
+                          );
+                        })
+                      ) : (
+                        <Pressable
+                          onPress={() => {
+                            accountManuallyPickedRef.current = true;
+                            setPaymentMode('UPI');
+                            setSelectedAccountId(null);
+                          }}
+                          style={[
+                            styles.modeChip,
+                            {
+                              flex: 0,
+                              paddingHorizontal: 14,
+                              backgroundColor: paymentMode !== 'Cash' ? theme.mainComp : theme.bgSubtle,
+                              borderColor: paymentMode !== 'Cash' ? theme.mainComp : theme.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.modeText,
+                              { color: paymentMode !== 'Cash' ? theme.mainCompText : theme.textPrimary },
+                            ]}
+                          >
+                            Bank
+                          </Text>
+                        </Pressable>
+                      )}
+                    </>
                   );
-                })}
-              </View>
+                })()}
+              </ScrollView>
             </View>
 
             {/* Categories */}
@@ -312,53 +382,12 @@ export function QuickAddModal({
               style={{ paddingVertical: 4 }}
             >
               <Text style={[styles.newCatLink, { color: theme.mainComp }]}>
-                {showMore ? '▾ Hide options' : '▸ More options (Account & Date)'}
+                {showMore ? '▾ Hide date' : '▸ Date (Today / Yesterday)'}
               </Text>
             </Pressable>
 
             {showMore && (
               <View style={{ gap: 12 }}>
-                {accounts.length > 0 && (
-                  <View style={styles.field}>
-                    <Text style={[styles.label, { color: theme.textSecondary }]}>
-                      Account
-                    </Text>
-                    <View style={styles.modeRow}>
-                      {accounts.map((acc) => {
-                        const active = selectedAccountId === acc.id;
-                        return (
-                          <Pressable
-                            key={acc.id}
-                            onPress={() => {
-                              accountManuallyPickedRef.current = true;
-                              setSelectedAccountId(acc.id);
-                              if (acc.kind === 'cash') setPaymentMode('Cash');
-                              else if (acc.kind === 'credit_card') setPaymentMode('Card');
-                            }}
-                            style={[
-                              styles.modeChip,
-                              {
-                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                                borderColor: active ? theme.mainComp : theme.border,
-                              },
-                            ]}
-                          >
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.modeText,
-                                { color: active ? theme.mainCompText : theme.textPrimary },
-                              ]}
-                            >
-                              {acc.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                )}
-
                 <View style={styles.field}>
                   <Text style={[styles.label, { color: theme.textSecondary }]}>Date</Text>
                   <View style={styles.modeRow}>

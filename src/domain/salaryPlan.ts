@@ -293,3 +293,24 @@ export function getDueSoonBills<
     })
     .filter((x): x is T & { dueLabel: 'today' | 'tomorrow' } => x !== null);
 }
+
+export type PlanBucketType = 'needs' | 'wants' | 'savings';
+
+export function classifyTransactionPlanBucket(
+  categoryName: string,
+  entryKind?: string | null
+): PlanBucketType {
+  const kind = entryKind ?? 'expense';
+  if (
+    String(kind).startsWith('investment') ||
+    /(invest|groww|sip|mutual|saving|ppf|nps|fd|rd|emergency)/i.test(categoryName)
+  ) {
+    return 'savings';
+  }
+  if (
+    /(food|grocer|bill|utilit|rent|transport|fuel|health|medic|educat|emi)/i.test(categoryName)
+  ) {
+    return 'needs';
+  }
+  return 'wants';
+}

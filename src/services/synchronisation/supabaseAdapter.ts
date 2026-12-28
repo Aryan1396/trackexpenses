@@ -124,22 +124,28 @@ export interface TrackerDirectoryProfile {
   userHandle: string;
   publicCode: string;
   displayName: string;
+  phone10?: string;
 }
 
 export async function lookupTrackerIdentity(query: {
   handle?: string;
   publicCode?: string;
+  phone10?: string;
 }): Promise<TrackerDirectoryProfile | null> {
   if (!SUPABASE_CONFIG.url || !SUPABASE_CONFIG.publishableKey) return null;
   const h = (query.handle || '').trim().toLowerCase().replace(/^@+/, '');
   const c = (query.publicCode || '').replace(/\D+/g, '');
-  if (!h && !c) return null;
-  const filter = h
+  const pDigits = (query.phone10 || '').replace(/\D+/g, '');
+  const p = pDigits.length > 10 ? `+${pDigits}` : pDigits;
+  if (!h && !c && !p) return null;
+  const filter = p
+    ? `phone_10=eq.${encodeURIComponent(p)}`
+    : h
     ? `user_handle=eq.${encodeURIComponent(h)}`
     : `public_code=eq.${encodeURIComponent(c)}`;
   try {
     const resp = await fetch(
-      `${SUPABASE_CONFIG.url}/rest/v1/tracker_profiles?select=user_handle,public_code,display_name&${filter}&limit=1`,
+      `${SUPABASE_CONFIG.url}/rest/v1/tracker_profiles?select=user_handle,public_code,display_name,phone_10&${filter}&limit=1`,
       {
         method: 'GET',
         headers: {
@@ -153,16 +159,50 @@ export async function lookupTrackerIdentity(query: {
       user_handle?: string;
       public_code?: string;
       display_name?: string;
+      phone_10?: string;
     }>;
     if (!Array.isArray(rows) || rows.length === 0) return null;
     const row = rows[0];
     return {
       userHandle: row.user_handle || h,
       publicCode: row.public_code || c,
-      displayName: row.display_name || (row.user_handle ? `@${row.user_handle}` : `ID ${row.public_code}`),
+      displayName:
+        row.display_name ||
+        (row.user_handle ? `@${row.user_handle}` : row.phone_10 ? `•••• ${row.phone_10.slice(-4)}` : `ID ${row.public_code}`),
+      phone10: row.phone_10 || p,
     };
   } catch {
     return null;
+  }
+}
+
+export async function registerTrackerPhoneProfile(input: {
+  phone10: string;
+  displayName: string;
+  userHandle?: string;
+  publicCode?: string;
+}): Promise<void> {
+  if (!SUPABASE_CONFIG.url || !SUPABASE_CONFIG.publishableKey) return;
+  const pDigits = input.phone10.replace(/\D+/g, '');
+  if (pDigits.length < 7) return;
+  const p = input.phone10.trim().startsWith('+') ? `+${pDigits}` : pDigits;
+  try {
+    await fetch(`${SUPABASE_CONFIG.url}/rest/v1/tracker_profiles`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_CONFIG.publishableKey,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify({
+        phone_10: p,
+        display_name: input.displayName.trim() || `User ${p.slice(-4)}`,
+        user_handle: (input.userHandle || '').trim().toLowerCase(),
+        public_code: (input.publicCode || '').trim(),
+      }),
+    });
+  } catch {
+    // Best-effort cloud directory sync
   }
 }
 

@@ -206,7 +206,7 @@ export function PendingScreen({
                       style={[styles.meta, { color: theme.textSecondary }]}
                       numberOfLines={1}
                     >
-                      {p.note || 'Unknown Merchant'} • {p.paymentMode} • {p.date}
+                      {p.note || 'Unknown Merchant'} • {p.paymentMode === 'UPI' ? 'Bank' : p.paymentMode} • {p.date}
                       {formatTime(p.createdAt) ? ` • ${formatTime(p.createdAt)}` : ''}
                     </Text>
                   </View>

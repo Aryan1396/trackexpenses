@@ -21,6 +21,7 @@ interface HomeScreenProps {
   pendingCount?: number;
   scrollY: Animated.Value;
   onOpenAnalytics: () => void;
+  onOpenCategory?: (categoryId: number) => void;
   onEditTransaction: (txn: Transaction) => void;
   onDeleteTransaction: (id: number) => void;
   onAddExpense?: () => void;
@@ -46,6 +47,7 @@ export function HomeScreen({
   pendingCount = 0,
   scrollY,
   onOpenAnalytics,
+  onOpenCategory,
   onEditTransaction,
   onDeleteTransaction,
   onAddExpense,
@@ -611,7 +613,11 @@ export function HomeScreen({
                   ? Math.min(100, Math.round((c.spent / totalExpense) * 100))
                   : 0;
               return (
-                <View key={c.id} style={styles.catRow}>
+                <Pressable
+                  key={c.id}
+                  onPress={() => (onOpenCategory ? onOpenCategory(c.id) : onOpenAnalytics())}
+                  style={styles.catRow}
+                >
                   <View
                     style={[
                       styles.emojiBox,
@@ -625,17 +631,20 @@ export function HomeScreen({
                       <Text style={[styles.catName, { color: theme.textPrimary }]}>
                         {c.name}
                       </Text>
-                      <Text style={[styles.catAmt, { color: theme.textPrimary }]}>
-                        {formatCurrency(c.spent, currency)}{' '}
-                        <Text
-                          style={{
-                            color: theme.textSecondary,
-                            fontFamily: FONTS.medium,
-                          }}
-                        >
-                          ({pct}%)
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <Text style={[styles.catAmt, { color: theme.textPrimary }]}>
+                          {formatCurrency(c.spent, currency)}{' '}
+                          <Text
+                            style={{
+                              color: theme.textSecondary,
+                              fontFamily: FONTS.medium,
+                            }}
+                          >
+                            ({pct}%)
+                          </Text>
                         </Text>
-                      </Text>
+                        <Ionicons name="chevron-forward" size={14} color={theme.textSecondary} />
+                      </View>
                     </View>
                     <View style={[styles.barTrack, { backgroundColor: theme.bgCard }]}>
                       <View
@@ -646,7 +655,7 @@ export function HomeScreen({
                       />
                     </View>
                   </View>
-                </View>
+                </Pressable>
               );
             })}
           </View>
@@ -692,26 +701,34 @@ export function HomeScreen({
                       <View style={[styles.emojiBox, { backgroundColor: badgeTint }]}>
                         <Text style={styles.emoji}>{cat?.emoji ?? '💸'}</Text>
                       </View>
-                      <View>
-                        <Text style={[styles.txnTitle, { color: theme.textPrimary }]}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text numberOfLines={1} style={[styles.txnTitle, { color: theme.textPrimary }]}>
                           {t.note || cat?.name || 'Transaction'}
                         </Text>
-                        <Text style={[styles.txnMeta, { color: theme.textSecondary }]}>
-                          {cat?.name ?? 'Other'} • {t.paymentMode} • {t.date}
-                          {formatTime(t.createdAt) ? ` • ${formatTime(t.createdAt)}` : ''}
-                          {t.splitExpenseId ? ' • Split' : ''}
+                        <Text numberOfLines={1} style={[styles.txnMeta, { color: theme.textSecondary }]}>
+                          {(() => {
+                            const parts = String(t.date || '').split('-');
+                            const ddmmyy = parts.length === 3 ? `${parts[2]}/${parts[1]}` : t.date;
+                            const tm = formatTime(t.createdAt);
+                            const accName = accounts.find((a) => a.id === t.accountId)?.name;
+                            const payLabel = accName || (t.paymentMode === 'UPI' ? 'Bank' : t.paymentMode);
+                            return `${payLabel} • ${ddmmyy}${tm ? ` • ${tm}` : ''}${t.splitExpenseId ? ' • Split' : ''}`;
+                          })()}
                         </Text>
                       </View>
                     </View>
-                    <Text
-                      style={[
-                        styles.txnAmount,
-                        { color: isExp ? theme.expense : theme.income },
-                      ]}
-                    >
-                      {isExp ? '-' : '+'}
-                      {formatCurrency(t.amount, currency)}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                      <Text
+                        style={[
+                          styles.txnAmount,
+                          { color: isExp ? theme.expense : theme.income },
+                        ]}
+                      >
+                        {isExp ? '-' : '+'}
+                        {formatCurrency(t.amount, currency)}
+                      </Text>
+                      <Ionicons name="chevron-forward" size={14} color={theme.textSecondary} />
+                    </View>
                   </Pressable>
                 );
               })}
@@ -980,12 +997,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
     paddingVertical: 10,
   },
-  txnLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  txnLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
   txnTitle: { fontSize: 13, fontFamily: FONTS.bold },
   txnMeta: { fontSize: 11, fontFamily: FONTS.medium },
-  txnAmount: { fontSize: 13, fontFamily: FONTS.extraBold },
+  txnAmount: { fontSize: 13, fontFamily: FONTS.extraBold, flexShrink: 0 },
   pendingItem: {
     borderRadius: 16,
     borderWidth: 1,

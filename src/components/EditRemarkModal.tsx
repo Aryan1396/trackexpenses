@@ -34,9 +34,11 @@ interface EditRemarkModalProps {
       paymentMode: PaymentMode;
       accountId?: number | null;
       note: string;
+      date?: string;
     }
   ) => Promise<void>;
   onDelete: (id: number) => void;
+  onSplitTransaction?: (txn: Transaction) => void;
 }
 
 export function EditRemarkModal({
@@ -48,6 +50,7 @@ export function EditRemarkModal({
   onClose,
   onSave,
   onDelete,
+  onSplitTransaction,
 }: EditRemarkModalProps) {
   const [amountText, setAmountText] = useState('');
   const [entryType, setEntryType] = useState<EntryType>('expense');
@@ -55,6 +58,11 @@ export function EditRemarkModal({
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
   const [categoryId, setCategoryId] = useState<number>(1);
   const [note, setNote] = useState('');
+  const [dateText, setDateText] = useState('');
+  const [modalAction, setModalAction] = useState<'edit' | 'split'>('edit');
+  const [editField, setEditField] = useState<
+    'amount' | 'payment' | 'category' | 'remark' | 'date'
+  >('amount');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -66,6 +74,9 @@ export function EditRemarkModal({
       setSelectedAccountId(transaction.accountId ?? null);
       setCategoryId(transaction.categoryId);
       setNote(transaction.note || '');
+      setDateText(transaction.date || '');
+      setModalAction('edit');
+      setEditField(transaction.splitExpenseId ? 'remark' : 'amount');
       setError('');
     }
   }, [transaction]);
@@ -74,6 +85,11 @@ export function EditRemarkModal({
 
   const isSplit = Boolean(transaction.splitExpenseId);
   const isRefund = transaction.entryKind === 'refund';
+  const canSplit =
+    Boolean(onSplitTransaction) &&
+    transaction.type === 'expense' &&
+    !transaction.splitExpenseId &&
+    (transaction.entryKind ?? 'expense') === 'expense';
   const activeAccounts = accounts.filter((a) => !a.isArchived);
 
   const isAccountCompatible = (acc: Account, mode: PaymentMode) => {
@@ -136,6 +152,7 @@ export function EditRemarkModal({
         paymentMode,
         accountId: selectedAccountId,
         note,
+        date: dateText.trim() || transaction.date,
       });
       onClose();
     } catch (err: any) {
@@ -160,7 +177,7 @@ export function EditRemarkModal({
           <View style={styles.header}>
             <View>
               <Text style={[styles.title, { color: theme.textPrimary }]}>
-                Edit Transaction
+                {modalAction === 'split' ? 'Split Transaction' : 'Edit Transaction'}
               </Text>
               <Text style={[styles.meta, { color: theme.textSecondary }]}>
                 {transaction.date}
@@ -175,257 +192,344 @@ export function EditRemarkModal({
             </Pressable>
           </View>
 
-          {isSplit && (
-            <View
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, marginBottom: 10, gap: 4 },
-              ]}
-            >
-              <Text style={[styles.label, { color: theme.textPrimary }]}>
-                Split Expense Summary
-              </Text>
-              <Text style={[styles.meta, { color: theme.textSecondary }]}>
-                Your share: {currency}
-                {transaction.amount} • Amount is locked to keep friend balances consistent.
-              </Text>
-              <Text style={[styles.meta, { color: theme.mainComp }]}>
-                Changing the payment account moves the entire split bill across accounts.
-              </Text>
-            </View>
-          )}
-          {isRefund && (
-            <View
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, marginBottom: 10 },
-              ]}
-            >
-              <Text style={[styles.meta, { color: theme.income }]}>
-                Refund entry (reduces category expenditure, not counted as income).
-              </Text>
-            </View>
-          )}
-
-          {/* Type Switcher */}
-          <View style={[styles.typeRow, { backgroundColor: theme.bgSubtle }]}>
-            {(['expense', 'income'] as EntryType[]).map((t) => {
-              const active = entryType === t;
-              return (
-                <Pressable
-                  key={t}
-                  disabled={isSplit}
-                  onPress={() => setEntryType(t)}
-                  style={[
-                    styles.typeBtn,
-                    active && { backgroundColor: theme.mainComp },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.typeText,
-                      { color: active ? theme.mainCompText : theme.textSecondary },
-                    ]}
-                  >
-                    {t === 'expense' ? 'Expense' : isRefund ? 'Refund' : 'Income'}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {/* Amount */}
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Amount ({currency}){isSplit ? ' (Locked)' : ''}
-            </Text>
-            <TextInput
-              value={amountText}
-              editable={!isSplit}
-              onChangeText={(txt) => {
-                setError('');
-                setAmountText(sanitizeAmountInput(txt));
-              }}
-              keyboardType="decimal-pad"
-              placeholder="0"
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.amountInput,
-                {
-                  backgroundColor: theme.bgSubtle,
-                  borderColor: theme.border,
-                  color: isSplit ? theme.textSecondary : theme.textPrimary,
-                },
-              ]}
-            />
-          </View>
-
-          {/* Payment Mode */}
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Payment Mode
-            </Text>
-            <View style={styles.modeRow}>
-              {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
-                const active = paymentMode === m;
+          {canSplit && (
+            <View style={[styles.typeRow, { backgroundColor: theme.bgSubtle }]}>
+              {(['edit', 'split'] as const).map((act) => {
+                const active = modalAction === act;
                 return (
                   <Pressable
-                    key={m}
-                    onPress={() => handlePaymentModeChange(m)}
-                    style={[
-                      styles.modeChip,
-                      {
-                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                        borderColor: active ? theme.mainComp : theme.border,
-                      },
-                    ]}
+                    key={act}
+                    onPress={() => setModalAction(act)}
+                    style={[styles.typeBtn, active && { backgroundColor: theme.mainComp }]}
                   >
                     <Text
                       style={[
-                        styles.modeText,
-                        { color: active ? theme.mainCompText : theme.textPrimary },
+                        styles.typeText,
+                        { color: active ? theme.mainCompText : theme.textSecondary },
                       ]}
                     >
-                      {m}
+                      {act === 'edit' ? 'Edit Transaction' : 'Split Transaction'}
                     </Text>
                   </Pressable>
                 );
               })}
             </View>
-          </View>
+          )}
 
-          {activeAccounts.length > 0 && (
-            <View style={styles.field}>
-              <Text style={[styles.label, { color: theme.textSecondary }]}>
-                Account
-              </Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.catRow}
+          {modalAction === 'split' && canSplit ? (
+            <View style={{ gap: 12 }}>
+              <View
+                style={[
+                  styles.input,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, gap: 4 },
+                ]}
               >
-                {activeAccounts.map((acc) => {
-                  const active = selectedAccountId === acc.id;
-                  return (
+                <Text style={[styles.label, { color: theme.textPrimary }]}>
+                  Split this expense with friends
+                </Text>
+                <Text style={[styles.meta, { color: theme.textSecondary }]}>
+                  Amount: {currency}
+                  {transaction.amount} • {transaction.note || categories.find((c) => c.id === transaction.categoryId)?.name || 'Expense'}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  onClose();
+                  onSplitTransaction?.(transaction);
+                }}
+                style={[styles.saveBtn, { backgroundColor: theme.mainComp, flex: 0 }]}
+              >
+                <Text style={[styles.saveText, { color: theme.mainCompText }]}>
+                  Continue to Split →
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <>
+              {isSplit && (
+                <View
+                  style={[
+                    styles.input,
+                    { backgroundColor: theme.bgSubtle, borderColor: theme.border, gap: 4 },
+                  ]}
+                >
+                  <Text style={[styles.label, { color: theme.textPrimary }]}>
+                    Split Expense ({currency}
+                    {transaction.amount} locked)
+                  </Text>
+                  <Text style={[styles.meta, { color: theme.mainComp }]}>
+                    Changing payment account moves the entire split bill.
+                  </Text>
+                </View>
+              )}
+              {isRefund && (
+                <View
+                  style={[
+                    styles.input,
+                    { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                  ]}
+                >
+                  <Text style={[styles.meta, { color: theme.income }]}>
+                    Refund entry (reduces category expenditure).
+                  </Text>
+                </View>
+              )}
+
+              {/* What to edit picker */}
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: theme.textSecondary }]}>
+                  What do you want to edit?
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.catRow}
+                >
+                  {(
+                    [
+                      { id: 'amount', label: 'Amount' },
+                      { id: 'payment', label: 'Payment' },
+                      { id: 'category', label: 'Category' },
+                      { id: 'remark', label: 'Remark' },
+                      { id: 'date', label: 'Date' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = editField === opt.id;
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        onPress={() => setEditField(opt.id)}
+                        style={[
+                          styles.catChip,
+                          {
+                            backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                            borderColor: active ? theme.mainComp : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.catText,
+                            { color: active ? theme.mainCompText : theme.textPrimary },
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              {editField === 'amount' && (
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: theme.textSecondary }]}>
+                    Amount ({currency}){isSplit ? ' (Locked)' : ''}
+                  </Text>
+                  <TextInput
+                    value={amountText}
+                    editable={!isSplit}
+                    onChangeText={(txt) => {
+                      setError('');
+                      setAmountText(sanitizeAmountInput(txt));
+                    }}
+                    keyboardType="decimal-pad"
+                    placeholder="0"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.amountInput,
+                      {
+                        backgroundColor: theme.bgSubtle,
+                        borderColor: theme.border,
+                        color: isSplit ? theme.textSecondary : theme.textPrimary,
+                      },
+                    ]}
+                  />
+                </View>
+              )}
+
+              {editField === 'payment' && (
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: theme.textSecondary }]}>
+                    Payment (Cash or Bank Account)
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.catRow}
+                  >
                     <Pressable
-                      key={`edit-acc-${acc.id}`}
-                      onPress={() => {
-                        setSelectedAccountId(acc.id);
-                        if (acc.kind === 'cash') setPaymentMode('Cash');
-                        else if (acc.kind === 'credit_card') setPaymentMode('Card');
-                        else setPaymentMode('UPI');
-                      }}
+                      onPress={() => handlePaymentModeChange('Cash')}
                       style={[
                         styles.catChip,
                         {
-                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                          borderColor: active ? theme.mainComp : theme.border,
+                          backgroundColor: paymentMode === 'Cash' ? theme.mainComp : theme.bgSubtle,
+                          borderColor: paymentMode === 'Cash' ? theme.mainComp : theme.border,
                         },
                       ]}
                     >
                       <Text
                         style={[
                           styles.catText,
-                          { color: active ? theme.mainCompText : theme.textPrimary },
+                          { color: paymentMode === 'Cash' ? theme.mainCompText : theme.textPrimary },
                         ]}
                       >
-                        {acc.name}
+                        Cash
                       </Text>
                     </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          )}
+                    {activeAccounts
+                      .filter((acc) => acc.kind !== 'cash' && acc.name.trim().toLowerCase() !== 'bank / upi')
+                      .map((acc) => {
+                        const active = selectedAccountId === acc.id && paymentMode !== 'Cash';
+                        return (
+                          <Pressable
+                            key={`edit-acc-${acc.id}`}
+                            onPress={() => {
+                              setError('');
+                              setSelectedAccountId(acc.id);
+                              setPaymentMode(acc.kind === 'credit_card' ? 'Card' : 'UPI');
+                            }}
+                            style={[
+                              styles.catChip,
+                              {
+                                backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                                borderColor: active ? theme.mainComp : theme.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.catText,
+                                { color: active ? theme.mainCompText : theme.textPrimary },
+                              ]}
+                            >
+                              {acc.name}
+                              {acc.maskedId ? ` ••${acc.maskedId}` : ''}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                  </ScrollView>
+                </View>
+              )}
 
-          {/* Remark */}
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>
-              Remark (e.g. which food or item)
-            </Text>
-            <TextInput
-              value={note}
-              onChangeText={setNote}
-              placeholder="e.g. Paneer Roll, Cold Coffee, Metro"
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                {
-                  backgroundColor: theme.bgSubtle,
-                  borderColor: theme.border,
-                  color: theme.textPrimary,
-                },
-              ]}
-            />
-          </View>
-
-          {/* Category */}
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>Category</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.catRow}
-            >
-              {categories.map((c) => {
-                const active = c.id === categoryId;
-                return (
-                  <Pressable
-                    key={c.id}
-                    onPress={() => setCategoryId(c.id)}
+              {editField === 'remark' && (
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: theme.textSecondary }]}>
+                    Remark
+                  </Text>
+                  <TextInput
+                    value={note}
+                    onChangeText={setNote}
+                    placeholder="e.g. Paneer Roll, Cold Coffee, Metro"
+                    placeholderTextColor={theme.textSecondary}
                     style={[
-                      styles.catChip,
+                      styles.input,
                       {
-                        backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                        borderColor: active ? theme.mainComp : theme.border,
+                        backgroundColor: theme.bgSubtle,
+                        borderColor: theme.border,
+                        color: theme.textPrimary,
                       },
                     ]}
+                  />
+                </View>
+              )}
+
+              {editField === 'category' && (
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: theme.textSecondary }]}>Category</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.catRow}
                   >
-                    <Text style={{ fontSize: 13 }}>{c.emoji}</Text>
-                    <Text
-                      style={[
-                        styles.catText,
-                        { color: active ? theme.mainCompText : theme.textPrimary },
-                      ]}
-                    >
-                      {c.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
+                    {categories.map((c) => {
+                      const active = c.id === categoryId;
+                      return (
+                        <Pressable
+                          key={c.id}
+                          onPress={() => setCategoryId(c.id)}
+                          style={[
+                            styles.catChip,
+                            {
+                              backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                              borderColor: active ? theme.mainComp : theme.border,
+                            },
+                          ]}
+                        >
+                          <Text style={{ fontSize: 13 }}>{c.emoji}</Text>
+                          <Text
+                            style={[
+                              styles.catText,
+                              { color: active ? theme.mainCompText : theme.textPrimary },
+                            ]}
+                          >
+                            {c.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
 
-          {error ? (
-            <Text style={[styles.errorText, { color: theme.expense }]}>{error}</Text>
-          ) : null}
+              {editField === 'date' && (
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: theme.textSecondary }]}>
+                    Date (YYYY-MM-DD)
+                  </Text>
+                  <TextInput
+                    value={dateText}
+                    onChangeText={(t) => {
+                      setError('');
+                      setDateText(t);
+                    }}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.bgSubtle,
+                        borderColor: theme.border,
+                        color: theme.textPrimary,
+                      },
+                    ]}
+                  />
+                </View>
+              )}
 
-          <View style={styles.btnRow}>
-            <Pressable
-              onPress={() => {
-                onClose();
-                onDelete(transaction.id);
-              }}
-              style={[
-                styles.deleteBtn,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-              ]}
-            >
-              <Text style={[styles.deleteText, { color: theme.expense }]}>Delete</Text>
-            </Pressable>
-            <Pressable
-              disabled={!canSave}
-              onPress={handleSave}
-              style={[
-                styles.saveBtn,
-                { backgroundColor: theme.mainComp, opacity: canSave ? 1 : 0.45 },
-              ]}
-            >
-              <Text style={[styles.saveText, { color: theme.mainCompText }]}>
-                {saving ? 'Saving...' : 'Save Changes'}
-              </Text>
-            </Pressable>
-          </View>
+              {error ? (
+                <Text style={[styles.errorText, { color: theme.expense }]}>{error}</Text>
+              ) : null}
+
+              <View style={styles.btnRow}>
+                <Pressable
+                  onPress={() => {
+                    onClose();
+                    onDelete(transaction.id);
+                  }}
+                  style={[
+                    styles.deleteBtn,
+                    { backgroundColor: theme.bgSubtle, borderColor: theme.border },
+                  ]}
+                >
+                  <Text style={[styles.deleteText, { color: theme.expense }]}>Delete</Text>
+                </Pressable>
+                <Pressable
+                  disabled={!canSave}
+                  onPress={handleSave}
+                  style={[
+                    styles.saveBtn,
+                    { backgroundColor: theme.mainComp, opacity: canSave ? 1 : 0.45 },
+                  ]}
+                >
+                  <Text style={[styles.saveText, { color: theme.mainCompText }]}>
+                    {saving ? 'Saving...' : 'Save Changes'}
+                  </Text>
+                </Pressable>
+              </View>
+            </>
+          )}
         </View>
       </KeyboardAvoidingView>
     </Modal>

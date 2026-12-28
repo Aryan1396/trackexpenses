@@ -29,9 +29,11 @@ interface TackerGestureNative {
   getAutoTrackEnabled(): Promise<boolean>;
   clearAutoTrackCache(): Promise<boolean>;
   scanRecentPaymentSms(): Promise<number>;
+  scanRecentBankAccountSms(): Promise<string>;
   syncPendingCount(count: number): Promise<boolean>;
   setShakeSensitivity(level: string): Promise<boolean>;
   getShakeSensitivity(): Promise<string>;
+  requestPhoneNumberHint(): Promise<string>;
 }
 
 const nativeModule: TackerGestureNative | undefined = NativeModules.TackerGesture;
@@ -280,5 +282,36 @@ export async function getShakeSensitivity(): Promise<ShakeSensitivity> {
     return 'medium';
   } catch {
     return 'medium';
+  }
+}
+
+export interface DiscoveredSmsMessage {
+  note: string;
+  merchantHint: string;
+  date: string;
+}
+
+export async function scanRecentBankAccountSms(): Promise<DiscoveredSmsMessage[]> {
+  if (Platform.OS !== 'android' || !nativeModule?.scanRecentBankAccountSms) {
+    return [];
+  }
+  try {
+    const raw = await nativeModule.scanRecentBankAccountSms();
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function requestPhoneNumberHint(): Promise<string | null> {
+  if (Platform.OS !== 'android' || !nativeModule?.requestPhoneNumberHint) {
+    return null;
+  }
+  try {
+    const raw = await nativeModule.requestPhoneNumberHint();
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
   }
 }

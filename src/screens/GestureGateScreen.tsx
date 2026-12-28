@@ -19,6 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { PaymentHeroAnimation } from '../components/PaymentHeroAnimation';
+import { PhoneNumberInput } from '../components/PhoneNumberInput';
 import { ThemedDialogModal, ThemedDialogState } from '../components/ThemedDialogModal';
 import { GestureType, WorkspaceUsageMode } from '../types';
 import { ThemePalette } from '../theme/colors';
@@ -29,7 +30,11 @@ import {
   hasSmsPermissions,
   isNotificationListenerEnabled,
   openNotificationListenerSettings,
+  requestPhoneNumberHint,
   requestSmsPermissions,
+  scanRecentBankAccountSms,
+  scanRecentPaymentSms,
+  consumePendingQuickTransactions,
 } from '../native/tackerGesture';
 import {
   getSignedInGoogleUser,
@@ -38,7 +43,27 @@ import {
   restoreFromGoogleDrive,
   signInGoogleDrive,
 } from '../services/googleDriveBackup';
-import { getSettings, resetAllLocalUserData } from '../db/database';
+import {
+  addRecurringBill,
+  getAccounts,
+  getSettings,
+  reconcileAccountBalance,
+  resetAllLocalUserData,
+  saveSalaryPlan,
+  updateSettings,
+  upsertDiscoveredAccount,
+} from '../db/database';
+import { discoverAccountsFromMessages } from '../domain/bankBalanceParser';
+import { fromPaise } from '../domain/money';
+import { getCountryPhoneOption, normalizePhoneE164, splitE164Phone } from '../domain/phone';
+import {
+  BUDGET_TEMPLATES,
+  BudgetTemplateId,
+  clampPaydayDay,
+  PLANNED_SAVING_PREFIX,
+  validateSalaryPercentages,
+} from '../domain/salaryPlan';
+import { registerTrackerPhoneProfile } from '../services/synchronisation/supabaseAdapter';
 import { formatPublicCode, generatePublicCode, normalizeHandle } from '../domain/identity';
 
 interface GestureGateScreenProps {
@@ -113,6 +138,10 @@ export function GestureGateScreen({
 }: GestureGateScreenProps) {
   const insets = useSafeAreaInsets();
   const [userName, setUserName] = useState(initialName || '');
+  const [countryCode, setCountryCode] = useState('+91');
+  const [userPhone, setUserPhone] = useState('');
+  const [simVerifiedPhone, setSimVerifiedPhone] = useState('');
+  const [simHintBusy, setSimHintBusy] = useState(false);
   const [userHandle, setUserHandle] = useState(initialHandle || '');
   const [publicCode, setPublicCode] = useState(
     () => initialPublicCode || generatePublicCode()
@@ -128,10 +157,37 @@ export function GestureGateScreen({
     message: '',
   });
 
-  // stage: 'google' (Continue with Google) -> 'profile' (new or existing user missing @username) -> 'gesture' (Permission popups)
-  const [stage, setStage] = useState<'google' | 'profile' | 'gesture'>(
-    needsIdentityOnly ? 'profile' : profileDone ? 'gesture' : 'google'
-  );
+  // stage: 'profile' (compulsory Mobile Number login & SIM verification) -> 'google' (optional Google Drive backup/restore) -> 'gesture' -> 'accounts' -> 'salary' -> 'fixed_items'
+  const [stage, setStage] = useState<
+    'profile' | 'google' | 'gesture' | 'accounts' | 'salary' | 'fixed_items'
+  >(profileDone && !needsIdentityOnly ? 'gesture' : 'profile');
+  const [salaryInput, setSalaryInput] = useState('');
+  const [salaryPayday, setSalaryPayday] = useState('1');
+  const [salaryTemplateId, setSalaryTemplateId] = useState<BudgetTemplateId>('50_30_20');
+  const [needsPctText, setNeedsPctText] = useState('50');
+  const [wantsPctText, setWantsPctText] = useState('30');
+  const [savingsPctText, setSavingsPctText] = useState('20');
+  const [savingSalaryPlan, setSavingSalaryPlan] = useState(false);
+  const [fixedDraftKind, setFixedDraftKind] = useState<'expense' | 'saving'>('expense');
+  const [fixedDraftTitle, setFixedDraftTitle] = useState('');
+  const [fixedDraftAmount, setFixedDraftAmount] = useState('');
+  const [fixedDraftDay, setFixedDraftDay] = useState('5');
+  const [fixedItems, setFixedItems] = useState<
+    Array<{ id: string; kind: 'expense' | 'saving'; title: string; amount: number; dueDay: number }>
+  >([]);
+  const [savingFixedItems, setSavingFixedItems] = useState(false);
+  const [discoveredAccounts, setDiscoveredAccounts] = useState<
+    Array<{
+      key: string;
+      bankName: string;
+      maskedLast4: string;
+      balanceText: string;
+      confirmed: boolean;
+    }>
+  >([]);
+  const [cashBalanceText, setCashBalanceText] = useState('');
+  const [scanningAccounts, setScanningAccounts] = useState(false);
+  const [savingAccounts, setSavingAccounts] = useState(false);
   const [permStep, setPermStep] = useState(0);
   const [deniedMsg, setDeniedMsg] = useState('');
   const [permStatus, setPermStatus] = useState<Record<PermissionKey, boolean>>({
@@ -187,6 +243,188 @@ export function GestureGateScreen({
     [onComplete, getProfileData, doubleShakeOn]
   );
 
+  const scanAccountsFromSms = useCallback(async (askPermissionIfNeeded = false) => {
+    setScanningAccounts(true);
+    try {
+      let smsAllowed = await hasSmsPermissions();
+      if (!smsAllowed && askPermissionIfNeeded) {
+        smsAllowed = await requestSmsPermissions();
+      }
+      const items: Array<{ note?: string; merchantHint?: string; date?: string }> = [];
+      if (smsAllowed) {
+        const smsHistory = await scanRecentBankAccountSms().catch(() => []);
+        for (let i = smsHistory.length - 1; i >= 0; i--) {
+          const item = smsHistory[i];
+          if (item?.note || item?.merchantHint) {
+            items.push(item);
+          }
+        }
+        if (items.length === 0) {
+          await scanRecentPaymentSms().catch(() => 0);
+          const pending = await consumePendingQuickTransactions().catch(() => []);
+          for (const p of pending) {
+            if (p.note || p.merchantHint) {
+              items.push({ note: p.note, merchantHint: p.merchantHint, date: p.date });
+            }
+          }
+        }
+      }
+      const found = discoverAccountsFromMessages(items);
+      setDiscoveredAccounts(
+        found.map((acc, idx) => ({
+          key: `${acc.bankName}-${acc.maskedLast4}-${idx}`,
+          bankName: acc.bankName,
+          maskedLast4: acc.maskedLast4,
+          balanceText: acc.balancePaise != null ? String(fromPaise(acc.balancePaise)) : '',
+          confirmed: true,
+        }))
+      );
+    } catch {
+      setDiscoveredAccounts([]);
+    } finally {
+      setScanningAccounts(false);
+    }
+  }, []);
+
+  const enterAccountsStage = useCallback(async () => {
+    if (requirePermissionsNow) {
+      await finishSetup();
+      return;
+    }
+    setStage('accounts');
+    await scanAccountsFromSms(false);
+  }, [requirePermissionsNow, finishSetup, scanAccountsFromSms]);
+
+  const saveConfirmedAccountsAndNext = useCallback(async () => {
+    if (savingAccounts) return;
+    setSavingAccounts(true);
+    try {
+      for (const acc of discoveredAccounts) {
+        if (!acc.confirmed) continue;
+        const bankName = acc.bankName.trim();
+        const last4 = acc.maskedLast4.replace(/\D/g, '').slice(-4);
+        if (!bankName || last4.length < 4) continue;
+        const parsedBal = parseFloat(acc.balanceText.replace(/,/g, '').trim());
+        const balancePaise =
+          Number.isFinite(parsedBal) && parsedBal >= 0 ? Math.round(parsedBal * 100) : null;
+        await upsertDiscoveredAccount({
+          workspaceId: 1,
+          bankName,
+          maskedLast4: last4,
+          balancePaise,
+        });
+      }
+      const parsedCash = parseFloat(cashBalanceText.replace(/,/g, '').trim());
+      if (Number.isFinite(parsedCash) && parsedCash >= 0) {
+        const allAccounts = await getAccounts(1);
+        const cashAcc = allAccounts.find((a) => a.kind === 'cash');
+        if (cashAcc) {
+          await reconcileAccountBalance({
+            workspaceId: 1,
+            accountId: cashAcc.id,
+            actualBalanceRupees: parsedCash,
+            source: 'manual',
+          });
+        }
+      }
+    } catch {
+      // Non-blocking: user can also adjust accounts later in Accounts & Balances.
+    } finally {
+      setSavingAccounts(false);
+    }
+    setStage('salary');
+  }, [savingAccounts, discoveredAccounts, cashBalanceText]);
+
+  const saveSalaryAndNext = useCallback(async () => {
+    if (savingSalaryPlan) return;
+    const takeHome = parseFloat(salaryInput.replace(/,/g, '').trim());
+    if (!Number.isFinite(takeHome) || takeHome <= 0) {
+      setDialog({
+        visible: true,
+        title: 'Monthly Salary Required',
+        message: 'Please enter your monthly salary or income to plan your budget.',
+        tone: 'danger',
+        confirmLabel: 'OK',
+      });
+      return;
+    }
+    const needsPct = parseFloat(needsPctText) || 0;
+    const wantsPct = parseFloat(wantsPctText) || 0;
+    const savingsPct = parseFloat(savingsPctText) || 0;
+    try {
+      validateSalaryPercentages(needsPct, wantsPct, savingsPct);
+    } catch (err: any) {
+      setDialog({
+        visible: true,
+        title: 'Invalid Ratio',
+        message: err?.message || 'Needs, Wants, and Savings percentages must add up to 100%.',
+        tone: 'danger',
+        confirmLabel: 'OK',
+      });
+      return;
+    }
+
+    setSavingSalaryPlan(true);
+    try {
+      const payday = clampPaydayDay(parseInt(salaryPayday, 10) || 1);
+      await saveSalaryPlan({
+        workspaceId: 1,
+        takeHomeRupees: takeHome,
+        paydayDay: payday,
+        templateId: salaryTemplateId,
+        needsPct,
+        wantsPct,
+        savingsPct,
+      });
+      const computedBudget =
+        Math.round(((takeHome * (needsPct + wantsPct)) / 100) * 100) / 100;
+      setBudgetText(String(computedBudget));
+      await updateSettings({ monthlyBudget: computedBudget });
+      setStage('fixed_items');
+    } catch (err: any) {
+      setDialog({
+        visible: true,
+        title: 'Could Not Save Plan',
+        message: err?.message || 'Please check your salary inputs and try again.',
+        tone: 'danger',
+        confirmLabel: 'OK',
+      });
+    } finally {
+      setSavingSalaryPlan(false);
+    }
+  }, [
+    savingSalaryPlan,
+    salaryInput,
+    salaryPayday,
+    salaryTemplateId,
+    needsPctText,
+    wantsPctText,
+    savingsPctText,
+  ]);
+
+  const saveFixedItemsAndFinish = useCallback(async () => {
+    if (savingFixedItems) return;
+    setSavingFixedItems(true);
+    try {
+      for (const item of fixedItems) {
+        await addRecurringBill({
+          workspaceId: 1,
+          title:
+            item.kind === 'saving'
+              ? `${PLANNED_SAVING_PREFIX}${item.title.trim()}`
+              : item.title.trim(),
+          amountRupees: item.amount,
+          dueDay: clampPaydayDay(item.dueDay),
+        });
+      }
+    } catch {
+      // Non-blocking: user can also manage bills in Plan later.
+    } finally {
+      setSavingFixedItems(false);
+    }
+    await finishSetup();
+  }, [savingFixedItems, fixedItems, finishSetup]);
+
   const checkPermissions = useCallback(async () => {
     const [overlay, sms, notification] = await Promise.all([
       canDrawOverlays(),
@@ -203,13 +441,13 @@ export function GestureGateScreen({
         const nextIdx = PERMISSION_STEPS.findIndex((p, idx) => idx >= permStep && !next[p.key]);
         if (nextIdx === -1) {
           setPermStep(0);
-          finishSetup();
+          enterAccountsStage();
         } else {
           setPermStep(nextIdx + 1);
         }
       }
     }
-  }, [permStep, finishSetup]);
+  }, [permStep, enterAccountsStage]);
 
   useEffect(() => {
     checkPermissions();
@@ -252,7 +490,7 @@ export function GestureGateScreen({
         if (restoredCfg.userHandle) setUserHandle(restoredCfg.userHandle);
         if (restoredCfg.publicCode) setPublicCode(restoredCfg.publicCode);
 
-        if (restoredCfg.userHandle && restoredCfg.publicCode) {
+        if (restoredCfg.userPhone || (restoredCfg.userHandle && restoredCfg.publicCode)) {
           await finishSetup();
           setDialog({
             visible: true,
@@ -262,23 +500,13 @@ export function GestureGateScreen({
             confirmLabel: 'Continue',
           });
         } else {
-          setIsReturningUser(true);
-          setStage('profile');
-          setDialog({
-            visible: true,
-            title: 'Update Your Profile',
-            message: `Restored ${restored.txnCount} transaction(s). Please choose your unique @username to finish updating to Tracker v2.`,
-            tone: 'default',
-            confirmLabel: 'Continue',
-          });
+          setStage('gesture');
         }
       } else {
-        await resetAllLocalUserData();
-        if (onRestoredFromDrive) await onRestoredFromDrive();
         const first = user.name?.split(' ')[0]?.trim();
-        if (first) setUserName(first);
+        if (first && !userName.trim()) setUserName(first);
         setIsReturningUser(false);
-        setStage('profile');
+        setStage('gesture');
       }
     } catch (err: any) {
       setDialog({
@@ -336,7 +564,7 @@ export function GestureGateScreen({
     const nextIdx = PERMISSION_STEPS.findIndex((p, idx) => idx >= permStep && !permStatus[p.key]);
     if (nextIdx === -1) {
       setPermStep(0);
-      finishSetup();
+      enterAccountsStage();
     } else {
       setPermStep(nextIdx + 1);
     }
@@ -369,7 +597,7 @@ export function GestureGateScreen({
           <View style={[styles.googleHeroRoot, { backgroundColor: theme.bgCard }]}>
             <View
               style={{
-                backgroundColor: theme.mode === 'dark' ? '#2A2321' : '#5C3A21',
+                backgroundColor: theme.bgCanvas,
                 paddingTop: insets.top,
               }}
             >
@@ -387,13 +615,13 @@ export function GestureGateScreen({
             >
               <View style={styles.welcomeHeader}>
                 <Text style={[styles.welcomeHeading, { color: theme.textPrimary }]}>
-                  Welcome to{' '}
+                  Backup to{' '}
                   <Text style={[styles.welcomeBrand, { color: theme.mainComp }]}>
-                    Tracker
+                    Google Drive
                   </Text>
                 </Text>
                 <Text style={[styles.welcomeSub, { color: theme.textSecondary }]}>
-                  Auto-track expenses, stay on budget &amp; sync to Google Drive.
+                  Want to back up your expenses or restore old data from your own Google Drive?
                 </Text>
               </View>
 
@@ -437,7 +665,7 @@ export function GestureGateScreen({
                         numberOfLines={1}
                         style={[styles.googlePillText, { color: theme.mainCompText }]}
                       >
-                        {driveUser ? `Continue as ${driveUser.email}` : 'Continue with Google'}
+                        {driveUser ? `Synced as ${driveUser.email}` : 'Backup / Restore with Google'}
                       </Text>
                       <View style={[styles.pillArrowWrap, { backgroundColor: theme.heroChip }]}>
                         <Ionicons name="arrow-forward" size={14} color={theme.mainCompText} />
@@ -453,14 +681,14 @@ export function GestureGateScreen({
                 </View>
 
                 <Pressable
-                  onPress={() => setStage('profile')}
+                  onPress={() => setStage('gesture')}
                   style={[
                     styles.offlinePillBtn,
                     { backgroundColor: theme.bgSubtle, borderColor: theme.border },
                   ]}
                 >
                   <Text style={[styles.offlinePillText, { color: theme.textPrimary }]}>
-                    Use offline without Google
+                    Skip for now (Keep local only)
                   </Text>
                 </Pressable>
               </View>
@@ -475,19 +703,20 @@ export function GestureGateScreen({
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.authScroll}
           >
+            <View style={{ marginHorizontal: -18, marginTop: -12, marginBottom: 4 }}>
+              <PaymentHeroAnimation theme={theme} />
+            </View>
             <View style={styles.heroWrap}>
               <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
-                {isReturningUser ? 'UPDATE PROFILE • TRACKER V2' : 'NEW ACCOUNT'}
+                {isReturningUser ? 'UPDATE PROFILE' : 'LOGIN WITH MOBILE'}
               </Text>
               <Text style={[styles.title, { color: theme.textPrimary }]}>
                 {isReturningUser
-                  ? 'Enter your username & Tracker ID.'
-                  : 'Set your name, username & budget.'}
+                  ? 'Confirm your name & phone number.'
+                  : 'Sign in with your mobile number.'}
               </Text>
               <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-                {driveUser
-                  ? `Signed in as ${driveUser.email}`
-                  : 'Stored locally on your device.'}
+                Verify using your device SIM (no SMS needed).
               </Text>
             </View>
 
@@ -517,78 +746,81 @@ export function GestureGateScreen({
                 />
               </View>
 
-              <View style={styles.field}>
-                <Text style={[styles.label, { color: theme.textSecondary }]}>
-                  ENTER YOUR @USERNAME
-                </Text>
-                <TextInput
-                  value={userHandle}
-                  onChangeText={(t) => setUserHandle(t.replace(/\s+/g, ''))}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="e.g. @aryan_patel"
-                  placeholderTextColor={theme.textSecondary}
-                  style={[
-                    styles.bigInput,
-                    {
-                      backgroundColor: theme.bgSubtle,
-                      borderColor: theme.border,
-                      color: theme.textPrimary,
-                    },
-                  ]}
-                />
-                <Text style={[styles.subtitle, { color: theme.textSecondary, fontSize: 11 }]}>
-                  Your unique 8-digit Tracker ID: {formatPublicCode(publicCode)}
-                </Text>
-              </View>
+              <PhoneNumberInput
+                theme={theme}
+                label="MOBILE NUMBER *"
+                countryCode={countryCode}
+                onChangeCountryCode={setCountryCode}
+                phone={userPhone}
+                onChangePhone={setUserPhone}
+              />
 
-              <View style={styles.field}>
-                <Text style={[styles.label, { color: theme.textSecondary }]}>
-                  MONTHLY BUDGET (₹ INR)
-                </Text>
-                <TextInput
-                  value={budgetText}
-                  onChangeText={(t) => setBudgetText(sanitizeAmountInput(t))}
-                  keyboardType="numeric"
-                  placeholder="30000"
-                  placeholderTextColor={theme.textSecondary}
-                  style={[
-                    styles.bigInput,
-                    {
-                      backgroundColor: theme.bgSubtle,
-                      borderColor: theme.border,
-                      color: theme.textPrimary,
-                    },
-                  ]}
-                />
-                <View style={styles.presetRow}>
-                  {[15000, 30000, 50000].map((preset) => (
-                    <Pressable
-                      key={preset}
-                      onPress={() => setBudgetText(String(preset))}
+              {Platform.OS === 'android' && (() => {
+                const currentNorm = normalizePhoneE164(userPhone, countryCode);
+                const isSimVerified = Boolean(simVerifiedPhone && currentNorm === simVerifiedPhone);
+                return (
+                  <Pressable
+                    disabled={simHintBusy}
+                    onPress={async () => {
+                      setSimHintBusy(true);
+                      try {
+                        const picked = await requestPhoneNumberHint();
+                        if (picked) {
+                          const parsed = splitE164Phone(picked);
+                          setCountryCode(parsed.countryCode);
+                          setUserPhone(parsed.localDigits);
+                          const e164 = normalizePhoneE164(parsed.localDigits, parsed.countryCode);
+                          if (e164) setSimVerifiedPhone(e164);
+                        } else {
+                          setDialog({
+                            visible: true,
+                            title: 'SIM Number Picker',
+                            message:
+                              'No SIM number was selected. You can tap the button again or enter your mobile number manually.',
+                            tone: 'default',
+                            confirmLabel: 'OK',
+                          });
+                        }
+                      } finally {
+                        setSimHintBusy(false);
+                      }
+                    }}
+                    style={[
+                      styles.offlinePillBtn,
+                      {
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        backgroundColor: isSimVerified ? `${theme.income}18` : theme.bgSubtle,
+                        borderColor: isSimVerified ? theme.income : theme.mainComp,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name={isSimVerified ? 'checkmark-circle' : 'shield-checkmark-outline'}
+                      size={17}
+                      color={isSimVerified ? theme.income : theme.mainComp}
+                    />
+                    <Text
                       style={[
-                        styles.presetBtn,
-                        {
-                          backgroundColor: theme.bgSubtle,
-                          borderColor: theme.border,
-                        },
+                        styles.offlinePillText,
+                        { color: isSimVerified ? theme.income : theme.mainComp },
                       ]}
                     >
-                      <Text style={[styles.presetText, { color: theme.textPrimary }]}>
-                        ₹{preset / 1000}k
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
+                      {simHintBusy
+                        ? 'Checking SIM...'
+                        : isSimVerified
+                        ? 'SIM Verified (Google Play Services)'
+                        : 'Verify with SIM (No SMS needed)'}
+                    </Text>
+                  </Pressable>
+                );
+              })()}
 
               <Pressable
                 onPress={async () => {
                   const trimmedName = userName.trim();
-                  const rawBudget = budgetText.trim();
-                  const parsedBudget = rawBudget
-                    ? Math.round(parseFloat(rawBudget) * 100) / 100
-                    : 0;
                   if (!trimmedName) {
                     setDialog({
                       visible: true,
@@ -599,31 +831,37 @@ export function GestureGateScreen({
                     });
                     return;
                   }
-                  const normHandle = normalizeHandle(userHandle);
-                  if (!normHandle.ok) {
+                  const cleanPhone = normalizePhoneE164(userPhone, countryCode);
+                  if (!cleanPhone) {
+                    const rule = getCountryPhoneOption(countryCode);
+                    const digitDesc =
+                      rule.minDigits === rule.maxDigits
+                        ? `${rule.minDigits}-digit`
+                        : `${rule.minDigits}–${rule.maxDigits}-digit`;
                     setDialog({
                       visible: true,
-                      title: 'Valid Username Required',
-                      message: normHandle.error ?? 'Enter a valid @username (3-24 characters, letters, numbers, underscores).',
+                      title: 'Invalid Mobile Number',
+                      message: `Please enter a valid ${digitDesc} mobile number for ${rule.name} (${rule.code}).`,
                       tone: 'danger',
                       confirmLabel: 'OK',
                     });
                     return;
                   }
-                  if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) {
-                    setDialog({
-                      visible: true,
-                      title: 'Valid Budget Required',
-                      message: 'Please enter a monthly budget greater than 0.',
-                      tone: 'danger',
-                      confirmLabel: 'OK',
-                    });
-                    return;
-                  }
+                  const fallbackHandle =
+                    trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) ||
+                    `u${cleanPhone.slice(-6)}`;
                   if (onSaveProfile) {
+                    const isSimVerified = Boolean(simVerifiedPhone && cleanPhone === simVerifiedPhone);
+                    await updateSettings({ userPhone: cleanPhone, phoneVerified: isSimVerified });
+                    registerTrackerPhoneProfile({
+                      phone10: cleanPhone,
+                      displayName: trimmedName,
+                      userHandle: fallbackHandle,
+                      publicCode,
+                    }).catch(() => {});
                     await onSaveProfile({
                       ...getProfileData(),
-                      userHandle: normHandle.handle,
+                      userHandle: fallbackHandle,
                       publicCode,
                     });
                   }
@@ -641,7 +879,7 @@ export function GestureGateScreen({
               </Pressable>
             </View>
           </ScrollView>
-        ) : (
+        ) : stage === 'gesture' ? (
           /* STAGE 2: Optional Double Shake & Optional Automation */
           <>
             <ScrollView
@@ -707,7 +945,7 @@ export function GestureGateScreen({
                     (p) => !permStatus[p.key]
                   );
                   if (firstUnresolved === -1) {
-                    finishSetup();
+                    enterAccountsStage();
                   } else {
                     setDeniedMsg('');
                     setPermStep(firstUnresolved + 1);
@@ -716,23 +954,606 @@ export function GestureGateScreen({
                 style={[styles.continueBtn, { backgroundColor: theme.mainComp }]}
               >
                 <Text style={[styles.continueText, { color: theme.mainCompText }]}>
-                  Set Up Optional Permissions →
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => finishSetup()}
-                style={[
-                  styles.offlinePillBtn,
-                  { backgroundColor: theme.bgCard, borderColor: theme.border },
-                ]}
-              >
-                <Text style={[styles.offlinePillText, { color: theme.textPrimary }]}>
-                  Skip for now &amp; Start
+                  Allow Required Permissions →
                 </Text>
               </Pressable>
             </View>
           </>
+        ) : stage === 'accounts' ? (
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingBottom: 24, gap: 14 }}
+          >
+            <View style={styles.brandHero}>
+              <View style={[styles.logoBox, { backgroundColor: theme.bgSubtle }]}>
+                <Ionicons name="wallet-outline" size={26} color={theme.mainComp} />
+              </View>
+              <Text style={[styles.brandHeading, { color: theme.textPrimary, fontSize: 22 }]}>
+                Verify Accounts &amp; Cash
+              </Text>
+              <Text style={[styles.brandSub, { color: theme.textSecondary }]}>
+                Confirm your bank account numbers, recent balances, and available cash for exact tracking.
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.authCard,
+                { backgroundColor: theme.bgCard, borderColor: theme.border, borderWidth: 1, padding: 16, gap: 12 },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={{ fontSize: 13, fontFamily: FONTS.extraBold, color: theme.textPrimary }}>
+                  Bank Accounts
+                </Text>
+                <Pressable
+                  onPress={() =>
+                    setDiscoveredAccounts((prev) => [
+                      ...prev,
+                      {
+                        key: `manual-${Date.now()}-${prev.length}`,
+                        bankName: '',
+                        maskedLast4: '',
+                        balanceText: '',
+                        confirmed: true,
+                      },
+                    ])
+                  }
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 10,
+                    backgroundColor: theme.bgSubtle,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontFamily: FONTS.extraBold, color: theme.mainComp }}>
+                    + Add Bank
+                  </Text>
+                </Pressable>
+              </View>
+
+              {scanningAccounts ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 }}>
+                  <ActivityIndicator size="small" color={theme.mainComp} />
+                  <Text style={{ fontSize: 12, fontFamily: FONTS.medium, color: theme.textSecondary }}>
+                    Checking recent bank SMS for accounts &amp; balances...
+                  </Text>
+                </View>
+              ) : discoveredAccounts.length === 0 ? (
+                <Text style={{ fontSize: 12, fontFamily: FONTS.medium, color: theme.textSecondary, lineHeight: 17 }}>
+                  No bank accounts detected in your recent SMS. Tap &ldquo;+ Add Bank&rdquo; above to add your bank account manually.
+                </Text>
+              ) : (
+                discoveredAccounts.map((acc) => (
+                  <View
+                    key={acc.key}
+                    style={{
+                      borderRadius: 16,
+                      borderWidth: 1,
+                      borderColor: acc.confirmed ? theme.mainComp : theme.border,
+                      backgroundColor: theme.bgSubtle,
+                      padding: 12,
+                      gap: 8,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <Text style={{ fontSize: 11, fontFamily: FONTS.bold, color: theme.textSecondary }}>
+                        Is this account number &amp; balance correct?
+                      </Text>
+                      <Pressable
+                        onPress={() =>
+                          setDiscoveredAccounts((prev) =>
+                            prev.map((item) =>
+                              item.key === acc.key ? { ...item, confirmed: !item.confirmed } : item
+                            )
+                          )
+                        }
+                        hitSlop={8}
+                      >
+                        <Ionicons
+                          name={acc.confirmed ? 'checkmark-circle' : 'ellipse-outline'}
+                          size={22}
+                          color={acc.confirmed ? theme.mainComp : theme.textSecondary}
+                        />
+                      </Pressable>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TextInput
+                        value={acc.bankName}
+                        onChangeText={(val) =>
+                          setDiscoveredAccounts((prev) =>
+                            prev.map((item) => (item.key === acc.key ? { ...item, bankName: val } : item))
+                          )
+                        }
+                        placeholder="Bank (e.g. HDFC)"
+                        placeholderTextColor={theme.textSecondary}
+                        style={{
+                          flex: 1,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: theme.border,
+                          backgroundColor: theme.bgCard,
+                          color: theme.textPrimary,
+                          paddingHorizontal: 10,
+                          paddingVertical: 8,
+                          fontSize: 13,
+                          fontFamily: FONTS.bold,
+                        }}
+                      />
+                      <TextInput
+                        value={acc.maskedLast4}
+                        onChangeText={(val) =>
+                          setDiscoveredAccounts((prev) =>
+                            prev.map((item) =>
+                              item.key === acc.key
+                                ? { ...item, maskedLast4: val.replace(/\D/g, '').slice(0, 4) }
+                                : item
+                            )
+                          )
+                        }
+                        placeholder="Last 4 digits"
+                        placeholderTextColor={theme.textSecondary}
+                        keyboardType="number-pad"
+                        maxLength={4}
+                        style={{
+                          width: 105,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: theme.border,
+                          backgroundColor: theme.bgCard,
+                          color: theme.textPrimary,
+                          paddingHorizontal: 10,
+                          paddingVertical: 8,
+                          fontSize: 13,
+                          fontFamily: FONTS.bold,
+                        }}
+                      />
+                    </View>
+
+                    <TextInput
+                      value={acc.balanceText}
+                      onChangeText={(val) =>
+                        setDiscoveredAccounts((prev) =>
+                          prev.map((item) =>
+                            item.key === acc.key ? { ...item, balanceText: sanitizeAmountInput(val) } : item
+                          )
+                        )
+                      }
+                      placeholder="Current balance (₹)"
+                      placeholderTextColor={theme.textSecondary}
+                      keyboardType="decimal-pad"
+                      style={{
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        backgroundColor: theme.bgCard,
+                        color: theme.textPrimary,
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        fontSize: 13,
+                        fontFamily: FONTS.bold,
+                      }}
+                    />
+                  </View>
+                ))
+              )}
+            </View>
+
+            <View
+              style={[
+                styles.authCard,
+                { backgroundColor: theme.bgCard, borderColor: theme.border, borderWidth: 1, padding: 16, gap: 8 },
+              ]}
+            >
+              <Text style={{ fontSize: 13, fontFamily: FONTS.extraBold, color: theme.textPrimary }}>
+                Available Cash in Hand (₹)
+              </Text>
+              <TextInput
+                value={cashBalanceText}
+                onChangeText={(val) => setCashBalanceText(sanitizeAmountInput(val))}
+                placeholder="e.g. 1500"
+                placeholderTextColor={theme.textSecondary}
+                keyboardType="decimal-pad"
+                style={[
+                  styles.bigInput,
+                  {
+                    borderColor: theme.border,
+                    backgroundColor: theme.bgSubtle,
+                    color: theme.textPrimary,
+                  },
+                ]}
+              />
+            </View>
+
+            <View
+              style={[
+                styles.warningBox,
+                { backgroundColor: theme.bgSubtle, borderColor: theme.income, marginTop: 0 },
+              ]}
+            >
+              <Ionicons name="shield-checkmark" size={20} color={theme.income} />
+              <Text style={[styles.warningText, { color: theme.textPrimary }]}>
+                Safe &amp; Secure: This is only for exact tracking and stays strictly on your mobile device. We never have access to your numbers, bank accounts, or SMS messages.
+              </Text>
+            </View>
+
+            <View style={styles.footer}>
+              <Pressable
+                onPress={saveConfirmedAccountsAndNext}
+                disabled={savingAccounts}
+                style={[styles.continueBtn, { backgroundColor: theme.mainComp, opacity: savingAccounts ? 0.6 : 1 }]}
+              >
+                <Text style={[styles.continueText, { color: theme.mainCompText }]}>
+                  {savingAccounts ? 'Saving...' : 'Confirm & Continue →'}
+                </Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        ) : stage === 'salary' ? (
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingBottom: 24, gap: 14 }}
+          >
+            <View style={styles.brandHero}>
+              <View style={[styles.logoBox, { backgroundColor: theme.bgSubtle }]}>
+                <Ionicons name="pie-chart-outline" size={26} color={theme.mainComp} />
+              </View>
+              <Text style={[styles.brandHeading, { color: theme.textPrimary, fontSize: 22 }]}>
+                Plan Your Salary
+              </Text>
+              <Text style={[styles.brandSub, { color: theme.textSecondary }]}>
+                Set your monthly salary and split ratio so Tracker calculates your safe-to-spend limit automatically.
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.authCard,
+                { backgroundColor: theme.bgCard, borderColor: theme.border, borderWidth: 1, padding: 16, gap: 12 },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-end' }}>
+                <View style={[styles.field, { flex: 1 }]}>
+                  <Text numberOfLines={1} style={[styles.label, { color: theme.textSecondary }]}>
+                    INCOME (₹)
+                  </Text>
+                  <TextInput
+                    value={salaryInput}
+                    onChangeText={(v) => setSalaryInput(sanitizeAmountInput(v))}
+                    keyboardType="decimal-pad"
+                    placeholder="e.g. 40000"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.bigInput,
+                      { height: 44, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                    ]}
+                  />
+                </View>
+                <View style={[styles.field, { width: 100 }]}>
+                  <Text numberOfLines={1} style={[styles.label, { color: theme.textSecondary }]}>
+                    PAYDAY (1-31)
+                  </Text>
+                  <TextInput
+                    value={salaryPayday}
+                    onChangeText={(v) => setSalaryPayday(v.replace(/\D+/g, '').slice(0, 2))}
+                    keyboardType="number-pad"
+                    placeholder="1"
+                    placeholderTextColor={theme.textSecondary}
+                    style={[
+                      styles.bigInput,
+                      { height: 44, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary, textAlign: 'center' },
+                    ]}
+                  />
+                </View>
+              </View>
+
+              <Text style={[styles.label, { color: theme.textSecondary, marginTop: 2 }]}>
+                CHOOSE SALARY RATIO
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(['50_30_20', '60_20_20', 'custom'] as BudgetTemplateId[]).map((tplId) => {
+                  const active = salaryTemplateId === tplId;
+                  const tpl = BUDGET_TEMPLATES[tplId];
+                  return (
+                    <Pressable
+                      key={tplId}
+                      onPress={() => {
+                        setSalaryTemplateId(tplId);
+                        if (tplId !== 'custom') {
+                          setNeedsPctText(String(tpl.needsPct));
+                          setWantsPctText(String(tpl.wantsPct));
+                          setSavingsPctText(String(tpl.savingsPct));
+                        }
+                      }}
+                      style={[
+                        styles.presetBtn,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.presetText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {tplId === '50_30_20' ? '50/30/20' : tplId === '60_20_20' ? '60/20/20' : 'Custom'}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {salaryTemplateId === 'custom' && (
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {[
+                    { label: 'Needs %', val: needsPctText, set: setNeedsPctText },
+                    { label: 'Wants %', val: wantsPctText, set: setWantsPctText },
+                    { label: 'Savings %', val: savingsPctText, set: setSavingsPctText },
+                  ].map((pct) => (
+                    <View key={pct.label} style={{ flex: 1, gap: 4 }}>
+                      <Text style={[styles.label, { color: theme.textSecondary }]}>{pct.label}</Text>
+                      <TextInput
+                        value={pct.val}
+                        onChangeText={(v) => pct.set(v.replace(/\D+/g, '').slice(0, 3))}
+                        keyboardType="number-pad"
+                        style={[
+                          styles.bigInput,
+                          {
+                            backgroundColor: theme.bgSubtle,
+                            borderColor: theme.border,
+                            color: theme.textPrimary,
+                            textAlign: 'center',
+                          },
+                        ]}
+                      />
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {(() => {
+                const sVal = parseFloat(salaryInput.replace(/,/g, '')) || 0;
+                const nPct = parseFloat(needsPctText) || 0;
+                const wPct = parseFloat(wantsPctText) || 0;
+                const svPct = parseFloat(savingsPctText) || 0;
+                return (
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                    {[
+                      { label: `Needs (${nPct}%)`, amt: Math.round((sVal * nPct) / 100) },
+                      { label: `Wants (${wPct}%)`, amt: Math.round((sVal * wPct) / 100) },
+                      { label: `Savings (${svPct}%)`, amt: Math.round((sVal * svPct) / 100) },
+                    ].map((box) => (
+                      <View
+                        key={box.label}
+                        style={{
+                          flex: 1,
+                          borderRadius: 12,
+                          backgroundColor: theme.bgSubtle,
+                          padding: 10,
+                          alignItems: 'center',
+                          gap: 2,
+                        }}
+                      >
+                        <Text style={{ fontSize: 10, fontFamily: FONTS.bold, color: theme.textSecondary }}>
+                          {box.label}
+                        </Text>
+                        <Text style={{ fontSize: 13, fontFamily: FONTS.extraBold, color: theme.textPrimary }}>
+                          ₹{box.amt.toLocaleString('en-IN')}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                );
+              })()}
+            </View>
+
+            <View style={styles.footer}>
+              <Pressable
+                onPress={saveSalaryAndNext}
+                disabled={savingSalaryPlan}
+                style={[styles.continueBtn, { backgroundColor: theme.mainComp, opacity: savingSalaryPlan ? 0.6 : 1 }]}
+              >
+                <Text style={[styles.continueText, { color: theme.mainCompText }]}>
+                  {savingSalaryPlan ? 'Saving Plan...' : 'Save Salary Plan & Continue →'}
+                </Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        ) : (
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingBottom: 24, gap: 14 }}
+          >
+            <View style={styles.brandHero}>
+              <View style={[styles.logoBox, { backgroundColor: theme.bgSubtle }]}>
+                <Ionicons name="calendar-outline" size={26} color={theme.mainComp} />
+              </View>
+              <Text style={[styles.brandHeading, { color: theme.textPrimary, fontSize: 22 }]}>
+                Fixed Expenses &amp; Savings
+              </Text>
+              <Text style={[styles.brandSub, { color: theme.textSecondary }]}>
+                Add recurring monthly bills like Rent or Food and monthly savings like SIPs.
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.authCard,
+                { backgroundColor: theme.bgCard, borderColor: theme.border, borderWidth: 1, padding: 16, gap: 12 },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(['expense', 'saving'] as const).map((k) => {
+                  const active = fixedDraftKind === k;
+                  return (
+                    <Pressable
+                      key={k}
+                      onPress={() => setFixedDraftKind(k)}
+                      style={[
+                        styles.presetBtn,
+                        {
+                          backgroundColor: active ? theme.mainComp : theme.bgSubtle,
+                          borderColor: active ? theme.mainComp : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.presetText, { color: active ? theme.mainCompText : theme.textPrimary }]}>
+                        {k === 'expense' ? 'Fixed Expense' : 'Monthly Saving / SIP'}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {(fixedDraftKind === 'expense'
+                  ? ['Rent', 'Food / Mess', 'Electricity', 'WiFi / Mobile', 'EMI']
+                  : ['Mutual Fund SIP', 'Emergency Fund', 'PPF / RD']
+                ).map((preset) => (
+                  <Pressable
+                    key={preset}
+                    onPress={() => setFixedDraftTitle(preset)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 10,
+                      backgroundColor: theme.bgSubtle,
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontFamily: FONTS.bold, color: theme.textPrimary }}>
+                      + {preset}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+
+              <TextInput
+                value={fixedDraftTitle}
+                onChangeText={setFixedDraftTitle}
+                placeholder={fixedDraftKind === 'expense' ? 'e.g. House Rent' : 'e.g. SIP'}
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.bigInput,
+                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                ]}
+              />
+
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TextInput
+                  value={fixedDraftAmount}
+                  onChangeText={(v) => setFixedDraftAmount(sanitizeAmountInput(v))}
+                  keyboardType="decimal-pad"
+                  placeholder="Amount (₹)"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.bigInput,
+                    { flex: 1, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+                  ]}
+                />
+                <TextInput
+                  value={fixedDraftDay}
+                  onChangeText={(v) => setFixedDraftDay(v.replace(/\D+/g, '').slice(0, 2))}
+                  keyboardType="number-pad"
+                  placeholder="Day (1-31)"
+                  placeholderTextColor={theme.textSecondary}
+                  style={[
+                    styles.bigInput,
+                    { width: 105, backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary, textAlign: 'center' },
+                  ]}
+                />
+              </View>
+
+              <Pressable
+                onPress={() => {
+                  const title = fixedDraftTitle.trim();
+                  const amt = parseFloat(fixedDraftAmount.replace(/,/g, '')) || 0;
+                  const due = clampPaydayDay(parseInt(fixedDraftDay, 10) || 5);
+                  if (!title || amt <= 0) {
+                    setDialog({
+                      visible: true,
+                      title: 'Enter Title & Amount',
+                      message: 'Please enter a valid item name and amount greater than 0.',
+                      tone: 'danger',
+                      confirmLabel: 'OK',
+                    });
+                    return;
+                  }
+                  setFixedItems((prev) => [
+                    ...prev,
+                    { id: `${Date.now()}-${prev.length}`, kind: fixedDraftKind, title, amount: amt, dueDay: due },
+                  ]);
+                  setFixedDraftTitle('');
+                  setFixedDraftAmount('');
+                }}
+                style={[styles.presetBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.presetText, { color: theme.mainComp }]}>+ Add to Monthly Plan</Text>
+              </Pressable>
+
+              {fixedItems.length > 0 && (
+                <View style={{ gap: 8, marginTop: 4 }}>
+                  {fixedItems.map((item) => (
+                    <View
+                      key={item.id}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: theme.bgSubtle,
+                        borderRadius: 12,
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                      }}
+                    >
+                      <View>
+                        <Text style={{ fontSize: 13, fontFamily: FONTS.extraBold, color: theme.textPrimary }}>
+                          {item.title}
+                        </Text>
+                        <Text style={{ fontSize: 11, fontFamily: FONTS.medium, color: theme.textSecondary }}>
+                          {item.kind === 'saving' ? 'Saving / SIP' : 'Fixed Expense'} • Day {item.dueDay}
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        <Text style={{ fontSize: 13, fontFamily: FONTS.extraBold, color: theme.mainComp }}>
+                          ₹{item.amount.toLocaleString('en-IN')}
+                        </Text>
+                        <Pressable
+                          onPress={() => setFixedItems((prev) => prev.filter((x) => x.id !== item.id))}
+                          hitSlop={8}
+                        >
+                          <Ionicons name="trash-outline" size={16} color={theme.expense} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+
+            <View style={styles.footer}>
+              <Pressable
+                onPress={saveFixedItemsAndFinish}
+                disabled={savingFixedItems}
+                style={[styles.continueBtn, { backgroundColor: theme.mainComp, opacity: savingFixedItems ? 0.6 : 1 }]}
+              >
+                <Text style={[styles.continueText, { color: theme.mainCompText }]}>
+                  {savingFixedItems ? 'Finishing Setup...' : 'Finish Setup →'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => finishSetup()}
+                style={[
+                  styles.offlinePillBtn,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border, marginTop: 8 },
+                ]}
+              >
+                <Text style={[styles.offlinePillText, { color: theme.textPrimary }]}>
+                  Skip &amp; Go to Home
+                </Text>
+              </Pressable>
+            </View>
+          </ScrollView>
         )}
       </Animated.View>
 
@@ -786,21 +1607,6 @@ export function GestureGateScreen({
             )}
 
             <View style={styles.permModalBtns}>
-              <Pressable
-                onPress={handleSkipCurrent}
-                style={[
-                  styles.permModalBtn,
-                  {
-                    backgroundColor: theme.bgSubtle,
-                    borderColor: theme.border,
-                    borderWidth: 1,
-                  },
-                ]}
-              >
-                <Text style={[styles.permModalBtnText, { color: theme.textSecondary }]}>
-                  Skip
-                </Text>
-              </Pressable>
               <Pressable
                 onPress={handleAllowCurrent}
                 style={[styles.permModalBtn, { backgroundColor: theme.mainComp }]}
@@ -1055,11 +1861,11 @@ const styles = StyleSheet.create({
   field: { gap: 6 },
   label: { fontSize: 11, fontFamily: FONTS.bold, letterSpacing: 0.8 },
   bigInput: {
-    borderRadius: 999,
+    borderRadius: 12,
     borderWidth: 1,
-    paddingHorizontal: 18,
-    paddingVertical: 13,
-    fontSize: 16,
+    paddingHorizontal: 13,
+    paddingVertical: 9.5,
+    fontSize: 14,
     fontFamily: FONTS.bold,
   },
   presetRow: { flexDirection: 'row', gap: 8, marginTop: 2 },

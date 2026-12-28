@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Category, Transaction } from '../types';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
@@ -14,6 +15,7 @@ interface AnalyticsScreenProps {
   categories: Category[];
   transactions: Transaction[];
   onOpenNewCategory: () => void;
+  onSelectCategory?: (categoryId: number) => void;
 }
 
 export function AnalyticsScreen({
@@ -22,6 +24,7 @@ export function AnalyticsScreen({
   categories,
   transactions,
   onOpenNewCategory,
+  onSelectCategory,
 }: AnalyticsScreenProps) {
   const { categoryStats, totalSpent, slices } = useMemo(() => {
     const spentPaiseMap = new Map<number, number>();
@@ -101,8 +104,9 @@ export function AnalyticsScreen({
               ? Math.min(100, Math.round((c.spent / totalSpent) * 100))
               : 0;
           return (
-            <View
+            <Pressable
               key={c.id}
+              onPress={() => onSelectCategory?.(c.id)}
               style={[
                 styles.catCard,
                 { backgroundColor: theme.bgCard, borderColor: theme.border },
@@ -123,13 +127,16 @@ export function AnalyticsScreen({
                   </View>
                 </View>
 
-                <View style={styles.catRight}>
-                  <Text style={[styles.catSpent, { color: theme.textPrimary }]}>
-                    {formatCurrency(c.spent, currency)}
-                  </Text>
-                  <Text style={[styles.catBudget, { color: c.color }]}>
-                    {pct}% of total spending
-                  </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View style={styles.catRight}>
+                    <Text style={[styles.catSpent, { color: theme.textPrimary }]}>
+                      {formatCurrency(c.spent, currency)}
+                    </Text>
+                    <Text style={[styles.catBudget, { color: c.color }]}>
+                      {pct}% of total spending
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
                 </View>
               </View>
 
@@ -141,7 +148,7 @@ export function AnalyticsScreen({
                   ]}
                 />
               </View>
-            </View>
+            </Pressable>
           );
         })}
       </View>
@@ -197,4 +204,25 @@ const styles = StyleSheet.create({
   catBudget: { fontSize: 11, fontFamily: FONTS.bold },
   barTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
   barFill: { height: '100%', borderRadius: 3 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 16,
+    gap: 10,
+    maxHeight: '75%',
+  },
+  modalTxnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
 });

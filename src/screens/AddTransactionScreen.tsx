@@ -168,51 +168,40 @@ export function AddTransactionScreen({
           />
         </View>
 
-        {/* Payment Mode */}
+        {/* Payment (Cash or Bank Account) */}
         <View style={styles.field}>
-          <Text style={[styles.label, { color: theme.textSecondary }]}>PAYMENT METHOD</Text>
-          <View style={styles.row}>
-            {(['UPI', 'Cash', 'Card'] as PaymentMode[]).map((m) => {
-              const active = paymentMode === m;
-              return (
-                <Pressable
-                  key={m}
-                  onPress={() => handleModeChange(m)}
-                  style={[
-                    styles.chip,
-                    {
-                      flex: 1,
-                      alignItems: 'center',
-                      backgroundColor: active ? theme.mainComp : theme.bgSubtle,
-                      borderColor: active ? theme.mainComp : theme.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      { color: active ? theme.mainCompText : theme.textPrimary },
-                    ]}
-                  >
-                    {m}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        {/* Account */}
-        {compatibleAccounts.length > 0 && (
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: theme.textSecondary }]}>ACCOUNT</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {compatibleAccounts.map((acc) => {
-                const active = accountId === acc.id;
+          <Text style={[styles.label, { color: theme.textSecondary }]}>PAYMENT</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            <Pressable
+              onPress={() => handleModeChange('Cash')}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: paymentMode === 'Cash' ? theme.mainComp : theme.bgSubtle,
+                  borderColor: paymentMode === 'Cash' ? theme.mainComp : theme.border,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.chipText,
+                  { color: paymentMode === 'Cash' ? theme.mainCompText : theme.textPrimary },
+                ]}
+              >
+                Cash
+              </Text>
+            </Pressable>
+            {activeAccounts
+              .filter((acc) => acc.kind !== 'cash' && acc.name.trim().toLowerCase() !== 'bank / upi')
+              .map((acc) => {
+                const active = accountId === acc.id && paymentMode !== 'Cash';
                 return (
                   <Pressable
                     key={acc.id}
-                    onPress={() => setAccountId(acc.id)}
+                    onPress={() => {
+                      setAccountId(acc.id);
+                      setPaymentMode(acc.kind === 'credit_card' ? 'Card' : 'UPI');
+                    }}
                     style={[
                       styles.chip,
                       {
@@ -228,13 +217,13 @@ export function AddTransactionScreen({
                       ]}
                     >
                       {acc.name}
+                      {acc.maskedId ? ` ••${acc.maskedId}` : ''}
                     </Text>
                   </Pressable>
                 );
               })}
-            </ScrollView>
-          </View>
-        )}
+          </ScrollView>
+        </View>
 
         {/* Category */}
         <View style={styles.field}>

@@ -4,7 +4,7 @@ export type ThemeMode = 'light' | 'dark';
 export type PeriodType = 'daily' | 'weekly' | 'monthly' | 'custom';
 export type EntryType = 'expense' | 'income';
 export type PaymentMode = 'UPI' | 'Cash' | 'Card';
-export type ScreenTab = 'home' | 'plan' | 'split' | 'activity' | 'transactions' | 'calendar' | 'investments' | 'pending' | 'accounts' | 'settings' | 'add_expense' | 'add_income';
+export type ScreenTab = 'home' | 'plan' | 'split' | 'khata' | 'activity' | 'transactions' | 'calendar' | 'investments' | 'pending' | 'accounts' | 'settings' | 'add_expense' | 'add_income' | 'category_transactions' | 'plan_bucket_transactions';
 export type WorkspaceType = 'personal' | 'business';
 export type AccountKind = 'cash' | 'bank' | 'savings' | 'current' | 'credit_card' | 'wallet';
 
@@ -212,6 +212,8 @@ export interface AppSettings {
   lastBackupAt?: string;
   userHandle?: string;
   publicCode?: string;
+  userPhone?: string;
+  phoneVerified?: boolean;
 }
 
 export interface InvestmentMandate {
@@ -240,6 +242,18 @@ export interface InvestmentLot {
   remainingCostPaise: number;
   feesPaise: number;
   tradeDate: string;
+  createdAt: string;
+}
+
+export type LocalChatChannelType = 'khata' | 'split_group';
+
+export interface LocalChatMessage {
+  id: number;
+  workspaceId: number;
+  channelType: LocalChatChannelType;
+  channelId: number;
+  senderName: string;
+  message: string;
   createdAt: string;
 }
 

@@ -373,6 +373,15 @@ export async function initDatabase(): Promise<void> {
       created_at TEXT NOT NULL,
       UNIQUE(workspace_id, account_id, reference_id, direction)
     );
+    CREATE TABLE IF NOT EXISTS local_chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL DEFAULT 1,
+      channel_type TEXT NOT NULL,
+      channel_id INTEGER NOT NULL,
+      sender_name TEXT NOT NULL,
+      message TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
 
   try {
@@ -380,6 +389,13 @@ export async function initDatabase(): Promise<void> {
   } catch {}
   try {
     await db.execAsync("ALTER TABLE accounts ADD COLUMN balance_updated_at TEXT NOT NULL DEFAULT '';");
+  } catch {}
+
+  try {
+    await db.execAsync("ALTER TABLE settings ADD COLUMN user_phone TEXT NOT NULL DEFAULT '';");
+  } catch {}
+  try {
+    await db.execAsync('ALTER TABLE settings ADD COLUMN phone_verified INTEGER NOT NULL DEFAULT 0;');
   } catch {}
 
   try {
@@ -489,6 +505,81 @@ export async function initDatabase(): Promise<void> {
   }
 
   await migrateToV2(db);
+  await cleanupLegacyBankUpiAccounts(db);
+}
+
+async function cleanupLegacyBankUpiAccounts(db: SQLite.SQLiteDatabase): Promise<void> {
+  const legacyRows = await db.getAllAsync<{
+    id: number;
+    workspace_id: number;
+    opening_balance_paise: number;
+  }>(
+    "SELECT id, workspace_id, opening_balance_paise FROM accounts WHERE LOWER(TRIM(name)) = 'bank / upi'"
+  );
+  if (legacyRows.length === 0) return;
+
+  let changed = false;
+  await db.withTransactionAsync(async () => {
+    for (const legacy of legacyRows) {
+      const realBank = await db.getFirstAsync<{ id: number; opening_balance_paise: number }>(
+        "SELECT id, opening_balance_paise FROM accounts WHERE workspace_id = ? AND is_archived = 0 AND kind IN ('bank', 'savings', 'current') AND LOWER(TRIM(name)) != 'bank / upi' ORDER BY id ASC LIMIT 1",
+        [legacy.workspace_id]
+      );
+      if (realBank) {
+        await db.runAsync('UPDATE transactions SET account_id = ? WHERE account_id = ?', [
+          realBank.id,
+          legacy.id,
+        ]);
+        await db.runAsync('UPDATE pending_transactions SET account_id = ? WHERE account_id = ?', [
+          realBank.id,
+          legacy.id,
+        ]);
+        await db.runAsync('UPDATE ledger_postings SET account_id = ? WHERE account_id = ?', [
+          realBank.id,
+          legacy.id,
+        ]);
+        await db.runAsync(
+          'UPDATE OR IGNORE confirmed_payment_identities SET account_id = ? WHERE account_id = ?',
+          [realBank.id, legacy.id]
+        );
+        await db.runAsync('DELETE FROM confirmed_payment_identities WHERE account_id = ?', [
+          legacy.id,
+        ]);
+        await db.runAsync('UPDATE investment_mandates SET account_id = ? WHERE account_id = ?', [
+          realBank.id,
+          legacy.id,
+        ]);
+        await db.runAsync('UPDATE broker_cash_events SET account_id = ? WHERE account_id = ?', [
+          realBank.id,
+          legacy.id,
+        ]);
+        if (legacy.opening_balance_paise !== 0) {
+          await db.runAsync(
+            'UPDATE accounts SET opening_balance_paise = opening_balance_paise + ? WHERE id = ?',
+            [legacy.opening_balance_paise, realBank.id]
+          );
+        }
+        await db.runAsync('DELETE FROM accounts WHERE id = ?', [legacy.id]);
+        changed = true;
+      } else {
+        const txnCount = await db.getFirstAsync<{ cnt: number }>(
+          'SELECT COUNT(*) as cnt FROM transactions WHERE account_id = ?',
+          [legacy.id]
+        );
+        const postCount = await db.getFirstAsync<{ cnt: number }>(
+          'SELECT COUNT(*) as cnt FROM ledger_postings WHERE account_id = ?',
+          [legacy.id]
+        );
+        if ((txnCount?.cnt ?? 0) === 0 && (postCount?.cnt ?? 0) === 0 && legacy.opening_balance_paise === 0) {
+          await db.runAsync('DELETE FROM accounts WHERE id = ?', [legacy.id]);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      await recalculateAllAccountBalances(db);
+    }
+  });
 }
 
 async function ensureDefaultWorkspaceAndAccounts(db: SQLite.SQLiteDatabase): Promise<{
@@ -520,19 +611,12 @@ async function ensureDefaultWorkspaceAndAccounts(db: SQLite.SQLiteDatabase): Pro
     cash = { id: res.lastInsertRowId };
   }
 
-  let bank = await db.getFirstAsync<{ id: number }>(
-    "SELECT id FROM accounts WHERE workspace_id = ? AND kind = 'bank' ORDER BY id ASC LIMIT 1",
+  const bank = await db.getFirstAsync<{ id: number }>(
+    "SELECT id FROM accounts WHERE workspace_id = ? AND is_archived = 0 AND kind IN ('bank', 'savings', 'current') AND LOWER(TRIM(name)) != 'bank / upi' ORDER BY id ASC LIMIT 1",
     [ws.id]
   );
-  if (!bank) {
-    const res = await db.runAsync(
-      "INSERT INTO accounts (workspace_id, name, kind, opening_balance_paise, current_balance_paise, color, created_at) VALUES (?, 'Bank / UPI', 'bank', 0, 0, '#5C3A21', ?)",
-      [ws.id, now]
-    );
-    bank = { id: res.lastInsertRowId };
-  }
 
-  return { workspaceId: ws.id, cashAccountId: cash.id, bankAccountId: bank.id };
+  return { workspaceId: ws.id, cashAccountId: cash.id, bankAccountId: bank?.id ?? cash.id };
 }
 
 async function ensureWorkspaceDefaultAccounts(
@@ -552,18 +636,11 @@ async function ensureWorkspaceDefaultAccounts(
     cash = { id: res.lastInsertRowId };
   }
 
-  let bank = await db.getFirstAsync<{ id: number }>(
-    "SELECT id FROM accounts WHERE workspace_id = ? AND kind IN ('bank', 'savings', 'current') AND is_archived = 0 ORDER BY id ASC LIMIT 1",
+  const bank = await db.getFirstAsync<{ id: number }>(
+    "SELECT id FROM accounts WHERE workspace_id = ? AND kind IN ('bank', 'savings', 'current') AND is_archived = 0 AND LOWER(TRIM(name)) != 'bank / upi' ORDER BY id ASC LIMIT 1",
     [workspaceId]
   );
-  if (!bank) {
-    const res = await db.runAsync(
-      "INSERT INTO accounts (workspace_id, name, kind, opening_balance_paise, current_balance_paise, color, created_at) VALUES (?, 'Bank / UPI', 'bank', 0, 0, '#5C3A21', ?)",
-      [workspaceId, now]
-    );
-    bank = { id: res.lastInsertRowId };
-  }
-  return { cashAccountId: cash.id, bankAccountId: bank.id };
+  return { cashAccountId: cash.id, bankAccountId: bank?.id ?? cash.id };
 }
 
 async function resolveDefaultAccountId(
@@ -972,6 +1049,7 @@ export async function updateTransaction(
     paymentMode: PaymentMode;
     accountId?: number | null;
     note: string;
+    date?: string;
   }
 ): Promise<void> {
   assertExactRupeesPrecision(data.amount, 'Transaction amount');
@@ -1103,8 +1181,11 @@ export async function updateTransaction(
       throw new Error(`Selected account is not compatible with ${data.paymentMode}.`);
     }
 
+    const nextDate = data.date?.trim() || existing.date;
+    assertValidCalendarDate(nextDate);
+
     await db.runAsync(
-      'UPDATE transactions SET amount = ?, amount_paise = ?, type = ?, entry_kind = ?, account_id = ?, category_id = ?, payment_mode = ?, note = ? WHERE id = ?',
+      'UPDATE transactions SET amount = ?, amount_paise = ?, type = ?, entry_kind = ?, account_id = ?, category_id = ?, payment_mode = ?, note = ?, date = ? WHERE id = ?',
       [
         cleanAmount,
         amountPaise,
@@ -1114,6 +1195,7 @@ export async function updateTransaction(
         data.categoryId,
         data.paymentMode,
         data.note.trim(),
+        nextDate,
         id,
       ]
     );
@@ -1131,7 +1213,7 @@ export async function updateTransaction(
       amountPaise,
       accountId,
       note: data.note.trim(),
-      date: existing.date,
+      date: nextDate,
       createdAt: existing.created_at || now,
     });
     if (existing.split_expense_id) {
@@ -1335,6 +1417,73 @@ export async function clearAllTransactions(workspaceId: number): Promise<void> {
   });
 }
 
+export async function getLocalChatMessages(
+  channelType: 'khata' | 'split_group',
+  channelId: number,
+  limit = 60
+): Promise<
+  Array<{
+    id: number;
+    workspaceId: number;
+    channelType: 'khata' | 'split_group';
+    channelId: number;
+    senderName: string;
+    message: string;
+    createdAt: string;
+  }>
+> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: number;
+    workspace_id: number;
+    channel_type: 'khata' | 'split_group';
+    channel_id: number;
+    sender_name: string;
+    message: string;
+    created_at: string;
+  }>(
+    `SELECT id, workspace_id, channel_type, channel_id, sender_name, message, created_at
+     FROM local_chat_messages
+     WHERE channel_type = ? AND channel_id = ?
+     ORDER BY id DESC
+     LIMIT ?`,
+    [channelType, channelId, limit]
+  );
+  return rows.reverse().map((r) => ({
+    id: r.id,
+    workspaceId: r.workspace_id,
+    channelType: r.channel_type,
+    channelId: r.channel_id,
+    senderName: r.sender_name,
+    message: r.message,
+    createdAt: r.created_at,
+  }));
+}
+
+export async function addLocalChatMessage(input: {
+  workspaceId: number;
+  channelType: 'khata' | 'split_group';
+  channelId: number;
+  senderName: string;
+  message: string;
+}): Promise<void> {
+  const clean = input.message.trim();
+  if (!clean) return;
+  const db = await getDb();
+  await db.runAsync(
+    `INSERT INTO local_chat_messages (workspace_id, channel_type, channel_id, sender_name, message, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      input.workspaceId,
+      input.channelType,
+      input.channelId,
+      input.senderName.trim() || 'You',
+      clean,
+      new Date().toISOString(),
+    ]
+  );
+}
+
 export async function getSettings(): Promise<AppSettings> {
   const db = await getDb();
   const row = await db.getFirstAsync<{
@@ -1352,6 +1501,8 @@ export async function getSettings(): Promise<AppSettings> {
     last_backup_at?: string;
     user_handle?: string;
     public_code?: string;
+    user_phone?: string;
+    phone_verified?: number;
   }>('SELECT * FROM settings WHERE id = 1');
 
   if (!row) {
@@ -1370,6 +1521,8 @@ export async function getSettings(): Promise<AppSettings> {
       lastBackupAt: '',
       userHandle: '',
       publicCode: '',
+      userPhone: '',
+      phoneVerified: false,
     };
   }
   return {
@@ -1387,6 +1540,8 @@ export async function getSettings(): Promise<AppSettings> {
     lastBackupAt: row.last_backup_at ?? '',
     userHandle: row.user_handle ?? '',
     publicCode: row.public_code ?? '',
+    userPhone: row.user_phone ?? '',
+    phoneVerified: row.phone_verified === 1,
   };
 }
 
@@ -1395,7 +1550,7 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
   const current = await getSettings();
   const next = { ...current, ...partial };
   await db.runAsync(
-    'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at, user_handle, public_code) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO settings (id, theme_mode, user_name, monthly_budget, currency, gesture_enabled, gesture_type, profile_done, active_workspace_id, workspace_mode, language, app_pin_hash, last_backup_at, user_handle, public_code, user_phone, phone_verified) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [
       next.themeMode,
       next.userName,
@@ -1411,6 +1566,8 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<voi
       next.lastBackupAt ?? '',
       next.userHandle ?? '',
       next.publicCode ?? '',
+      next.userPhone ?? '',
+      next.phoneVerified ? 1 : 0,
     ]
   );
 }
@@ -2374,6 +2531,7 @@ export async function getWorkspaces(): Promise<Workspace[]> {
 
 export async function getAccounts(workspaceId = 1): Promise<Account[]> {
   const db = await getDb();
+  await cleanupLegacyBankUpiAccounts(db);
   const rows = await db.getAllAsync<{
     id: number;
     workspace_id: number;
@@ -2409,6 +2567,7 @@ export async function getAccounts(workspaceId = 1): Promise<Account[]> {
 
 export async function getAllAccounts(): Promise<Account[]> {
   const db = await getDb();
+  await cleanupLegacyBankUpiAccounts(db);
   const rows = await db.getAllAsync<{
     id: number;
     workspace_id: number;
@@ -2457,10 +2616,6 @@ export async function createWorkspace(
     createdId = res.lastInsertRowId;
     await db.runAsync(
       "INSERT INTO accounts (workspace_id, name, kind, opening_balance_paise, current_balance_paise, color, created_at) VALUES (?, 'Cash', 'cash', 0, 0, '#059669', ?)",
-      [createdId, now]
-    );
-    await db.runAsync(
-      "INSERT INTO accounts (workspace_id, name, kind, opening_balance_paise, current_balance_paise, color, created_at) VALUES (?, 'Bank / UPI', 'bank', 0, 0, '#5C3A21', ?)",
       [createdId, now]
     );
   });
@@ -2592,6 +2747,7 @@ export async function upsertDiscoveredAccount(input: {
       ]
     );
   });
+  await cleanupLegacyBankUpiAccounts(db);
 }
 
 export async function resetAllLocalUserData(): Promise<void> {
@@ -2639,11 +2795,7 @@ export async function resetAllLocalUserData(): Promise<void> {
       [now]
     );
     await db.runAsync(
-      "INSERT INTO accounts (workspace_id, name, kind, opening_balance_paise, current_balance_paise, color, created_at) VALUES (1, 'Bank / UPI', 'bank', 0, 0, '#5C3A21', ?)",
-      [now]
-    );
-    await db.runAsync(
-      "UPDATE settings SET user_name = '', monthly_budget = 0, user_handle = '', public_code = '', gesture_enabled = 0, profile_done = 0, active_workspace_id = 1, last_backup_at = '', workspace_mode = 'personal', app_pin_hash = '' WHERE id = 1"
+      "UPDATE settings SET user_name = '', monthly_budget = 0, user_handle = '', public_code = '', user_phone = '', phone_verified = 0, gesture_enabled = 0, profile_done = 0, active_workspace_id = 1, last_backup_at = '', workspace_mode = 'personal', app_pin_hash = '' WHERE id = 1"
     );
   });
 }

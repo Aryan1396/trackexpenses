@@ -20,12 +20,14 @@ import {
   BudgetTemplateId,
   calculateSafeToSpend,
   clampPaydayDay,
+  classifyTransactionPlanBucket,
   computeEssentialsPersonalSavings,
   formatPlannedItemTitle,
   getDueSoonBills,
   getSalaryCycleRange,
   isPlannedSavingTitle,
   PLANNED_SAVING_PREFIX,
+  PlanBucketType,
   SalaryPlanConfig,
   validateSalaryPercentages,
 } from '../domain/salaryPlan';
@@ -68,6 +70,7 @@ interface PlanScreenProps {
     dueDay: number;
   }) => Promise<void>;
   onToggleBillPaid: (billId: number, cycleKey: string, markPaid: boolean) => Promise<void>;
+  onOpenBucketTransactions?: (bucket: PlanBucketType) => void;
   onBack: () => void;
 }
 
@@ -90,6 +93,7 @@ export function PlanScreen({
   onContributeGoal,
   onAddBill,
   onToggleBillPaid,
+  onOpenBucketTransactions,
   onBack,
 }: PlanScreenProps) {
   const now = useMemo(() => new Date(), []);
@@ -113,6 +117,14 @@ export function PlanScreen({
   const [setupSipAmt, setSetupSipAmt] = useState('');
   const [repeatMonthly, setRepeatMonthly] = useState(true);
   const [billKind, setBillKind] = useState<'expense' | 'saving'>('expense');
+  const [selectedBucket, setSelectedBucket] = useState<PlanBucketType | null>(null);
+  const openBucket = (bucket: PlanBucketType) => {
+    if (onOpenBucketTransactions) {
+      onOpenBucketTransactions(bucket);
+    } else {
+      setSelectedBucket(bucket);
+    }
+  };
 
   useEffect(() => {
     if (initialSalaryRupees && initialSalaryRupees > 0) {
@@ -249,32 +261,42 @@ export function PlanScreen({
     const cycleTxns = transactions.filter(
       (t) => t.date >= cycleRange.cycleStart && t.date <= cycleRange.cycleEnd
     );
-    const catTotals = new Map<number, number>();
+    const catById = new Map(categories.map((c) => [c.id, c.name.toLowerCase()]));
+    let needsPaise = 0;
+    let wantsPaise = 0;
+    let savingsPaise = 0;
+
     for (const t of cycleTxns) {
       const c = getSpendingContributionPaise(t);
-      if (c === 0) continue;
-      catTotals.set(t.categoryId, (catTotals.get(t.categoryId) ?? 0) + c);
+      const kind = t.entryKind ?? 'expense';
+      const bucket = classifyTransactionPlanBucket(catById.get(t.categoryId) ?? '', kind);
+      if (bucket === 'savings') {
+        savingsPaise += String(kind).startsWith('investment')
+          ? t.amountPaise ?? toPaise(t.amount)
+          : Math.max(0, c);
+      } else if (c > 0) {
+        if (bucket === 'needs') needsPaise += c;
+        else wantsPaise += c;
+      }
     }
-    const spentSlices: DonutSlice[] = categories
-      .map((c) => ({
-        id: c.id,
-        name: c.name,
-        emoji: c.emoji,
-        color: c.color,
-        amount: Math.max(0, fromPaise(catTotals.get(c.id) ?? 0)),
-      }))
-      .filter((s) => s.amount > 0)
-      .sort((a, b) => b.amount - a.amount);
 
-    if (spentSlices.length > 0) {
-      const total = spentSlices.reduce((s, x) => s + x.amount, 0);
-      return { pieSlices: spentSlices, pieTotal: total };
+    const combinedSpentSlices: DonutSlice[] = [
+      { id: 1, name: 'Needs', emoji: '🏠', color: '#5C3A21', amount: fromPaise(needsPaise) },
+      { id: 2, name: 'Wants', emoji: '🛍️', color: '#D97706', amount: fromPaise(wantsPaise) },
+      { id: 3, name: 'Savings', emoji: '💰', color: '#059669', amount: fromPaise(savingsPaise) },
+    ].filter((s) => s.amount > 0);
+
+    if (combinedSpentSlices.length > 0) {
+      return {
+        pieSlices: combinedSpentSlices,
+        pieTotal: combinedSpentSlices.reduce((s, x) => s + x.amount, 0),
+      };
     }
     if (safeStats.configured) {
       const planSlices: DonutSlice[] = [
-        { id: 1, name: 'Needs', emoji: '🏠', color: '#5C3A21', amount: fromPaise(safeStats.needsBudgetPaise) },
-        { id: 2, name: 'Wants', emoji: '🛍️', color: '#D97706', amount: fromPaise(safeStats.wantsBudgetPaise) },
-        { id: 3, name: 'Savings', emoji: '💰', color: '#059669', amount: fromPaise(safeStats.savingsTargetPaise) },
+        { id: 1, name: 'Needs', emoji: '🏠', color: '#5C3A21', amount: fromPaise(buckets.essentialsPaise) },
+        { id: 2, name: 'Wants', emoji: '🛍️', color: '#D97706', amount: fromPaise(buckets.personalPaise) },
+        { id: 3, name: 'Savings', emoji: '💰', color: '#059669', amount: fromPaise(buckets.savingsPaise) },
       ].filter((s) => s.amount > 0);
       return {
         pieSlices: planSlices,
@@ -282,21 +304,11 @@ export function PlanScreen({
       };
     }
     return { pieSlices: [] as DonutSlice[], pieTotal: 0 };
-  }, [transactions, categories, cycleRange, safeStats]);
+  }, [transactions, categories, cycleRange, safeStats, buckets]);
 
   return (
     <View style={styles.container}>
       <View style={styles.topHeader}>
-        <Pressable
-          onPress={onBack}
-          style={[
-            styles.backBtn,
-            { backgroundColor: theme.bgCard, borderColor: theme.border },
-          ]}
-        >
-          <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
-          <Text style={[styles.backText, { color: theme.textPrimary }]}>Home</Text>
-        </Pressable>
         <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>My Plan</Text>
       </View>
 
@@ -338,24 +350,33 @@ export function PlanScreen({
             )}
 
             <View style={[styles.allocGrid, { borderTopColor: theme.heroDivider }]}>
-              <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
-                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Essentials</Text>
+              <Pressable
+                onPress={() => openBucket('needs')}
+                style={[styles.allocBox, { backgroundColor: theme.heroChip }]}
+              >
+                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Essentials ›</Text>
                 <Text style={[styles.allocVal, { color: theme.heroText }]}>
                   {formatPaise(buckets.essentialsPaise, currency)}
                 </Text>
-              </View>
-              <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
-                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Personal</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => openBucket('wants')}
+                style={[styles.allocBox, { backgroundColor: theme.heroChip }]}
+              >
+                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Personal ›</Text>
                 <Text style={[styles.allocVal, { color: theme.heroText }]}>
                   {formatPaise(buckets.personalPaise, currency)}
                 </Text>
-              </View>
-              <View style={[styles.allocBox, { backgroundColor: theme.heroChip }]}>
-                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Savings</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => openBucket('savings')}
+                style={[styles.allocBox, { backgroundColor: theme.heroChip }]}
+              >
+                <Text style={[styles.allocLbl, { color: theme.heroSub }]}>Savings ›</Text>
                 <Text style={[styles.allocVal, { color: theme.heroText }]}>
                   {formatPaise(buckets.savingsPaise, currency)}
                 </Text>
-              </View>
+              </Pressable>
             </View>
           </>
         ) : (
@@ -436,6 +457,9 @@ export function PlanScreen({
             totalSpent={pieTotal}
             currency={currency}
             theme={theme}
+            onSlicePress={(slice) =>
+              openBucket(slice.id === 1 ? 'needs' : slice.id === 3 ? 'savings' : 'wants')
+            }
           />
         ) : (
           <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
@@ -1126,6 +1150,85 @@ export function PlanScreen({
                 <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>Save</Text>
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+      {/* Bucket Transactions Modal */}
+      <Modal
+        visible={selectedBucket !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedBucket(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border, maxHeight: '75%' }]}>
+            {(() => {
+              const catById = new Map(categories.map((c) => [c.id, c]));
+              const cycleTxns = transactions.filter(
+                (t) => t.date >= cycleRange.cycleStart && t.date <= cycleRange.cycleEnd
+              );
+              const bucketTxns = cycleTxns.filter((t) => {
+                const catName = (catById.get(t.categoryId)?.name ?? '').toLowerCase();
+                const kind = t.entryKind ?? 'expense';
+                const isSaving =
+                  String(kind).startsWith('investment') ||
+                  /(invest|groww|sip|mutual|saving|ppf|nps|fd|rd|emergency)/i.test(catName);
+                const isNeed =
+                  !isSaving &&
+                  /(food|grocer|bill|utilit|rent|transport|fuel|health|medic|educat|emi)/i.test(catName);
+                if (selectedBucket === 'savings') return isSaving;
+                if (selectedBucket === 'needs') return isNeed && getSpendingContributionPaise(t) > 0;
+                return !isSaving && !isNeed && getSpendingContributionPaise(t) > 0;
+              });
+              const title =
+                selectedBucket === 'needs'
+                  ? '🏠 Essentials / Needs'
+                  : selectedBucket === 'savings'
+                  ? '💰 Savings & Investments'
+                  : '🛍️ Personal / Wants';
+              return (
+                <>
+                  <View style={styles.rowBetween}>
+                    <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>{title}</Text>
+                    <Pressable onPress={() => setSelectedBucket(null)}>
+                      <Ionicons name="close" size={20} color={theme.textSecondary} />
+                    </Pressable>
+                  </View>
+                  <ScrollView style={{ maxHeight: 340 }}>
+                    {bucketTxns.length === 0 ? (
+                      <Text style={[styles.emptyText, { color: theme.textSecondary, paddingVertical: 14 }]}>
+                        No transactions in this bucket this cycle yet.
+                      </Text>
+                    ) : (
+                      bucketTxns.map((tx, idx) => {
+                        const cat = catById.get(tx.categoryId);
+                        return (
+                          <View
+                            key={tx.id}
+                            style={[
+                              styles.itemRow,
+                              idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+                            ]}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text style={[styles.itemTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                                {cat?.emoji ?? '•'} {tx.note || cat?.name || 'Transaction'}
+                              </Text>
+                              <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                                {tx.date} • {tx.paymentMode}
+                              </Text>
+                            </View>
+                            <Text style={[styles.guideAmt, { color: theme.expense }]}>
+                              -{formatPaise(tx.amountPaise ?? toPaise(tx.amount), currency)}
+                            </Text>
+                          </View>
+                        );
+                      })
+                    )}
+                  </ScrollView>
+                </>
+              );
+            })()}
           </View>
         </View>
       </Modal>

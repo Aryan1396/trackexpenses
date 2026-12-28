@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, G } from 'react-native-svg';
+import { Ionicons } from '@expo/vector-icons';
 import { ThemePalette } from '../theme/colors';
 import { formatShortCurrency } from '../utils/format';
 
@@ -17,6 +18,7 @@ interface CategoryDonutChartProps {
   totalSpent: number;
   theme: ThemePalette;
   currency: string;
+  onSlicePress?: (slice: DonutSlice) => void;
 }
 
 const DISTINCT_PIE_COLORS = [
@@ -53,6 +55,7 @@ export function CategoryDonutChart({
   totalSpent,
   theme,
   currency,
+  onSlicePress,
 }: CategoryDonutChartProps) {
   const size = 118;
   const strokeWidth = 14;
@@ -114,9 +117,11 @@ export function CategoryDonutChart({
         ) : (
           topSlices.map((s) => {
             const pct = Math.round((s.amount / safeTotal) * 100);
+            const RowComp: any = onSlicePress ? Pressable : View;
             return (
-              <View
+              <RowComp
                 key={s.id}
+                {...(onSlicePress ? { onPress: () => onSlicePress(s) } : {})}
                 style={[styles.legendRow, { borderBottomColor: theme.border }]}
               >
                 <View style={styles.legendLeft}>
@@ -128,11 +133,16 @@ export function CategoryDonutChart({
                     {s.emoji} {s.name}
                   </Text>
                 </View>
-                <Text numberOfLines={1} style={[styles.legendAmt, { color: theme.textPrimary }]}>
-                  {formatShortCurrency(s.amount, currency)}{' '}
-                  <Text style={{ color: s.color, fontWeight: '800' }}>({pct}%)</Text>
-                </Text>
-              </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Text numberOfLines={1} style={[styles.legendAmt, { color: theme.textPrimary }]}>
+                    {formatShortCurrency(s.amount, currency)}{' '}
+                    <Text style={{ color: s.color, fontWeight: '800' }}>({pct}%)</Text>
+                  </Text>
+                  {onSlicePress ? (
+                    <Ionicons name="chevron-forward" size={14} color={theme.textSecondary} />
+                  ) : null}
+                </View>
+              </RowComp>
             );
           })
         )}

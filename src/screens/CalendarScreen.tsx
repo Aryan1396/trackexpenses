@@ -212,25 +212,31 @@ export function CalendarScreen({
                 </Text>
               </Pressable>
             ))}
-            {(['all', 'UPI', 'Cash', 'Card'] as const).map((m) => (
+            {(
+              [
+                { id: 'all', label: 'Any Mode' },
+                { id: 'Cash', label: 'Cash' },
+                { id: 'UPI', label: 'Bank' },
+              ] as const
+            ).map((m) => (
               <Pressable
-                key={`mode-${m}`}
-                onPress={() => setFilterMode(m)}
+                key={`mode-${m.id}`}
+                onPress={() => setFilterMode(m.id)}
                 style={[
                   styles.filterChip,
                   {
-                    backgroundColor: filterMode === m ? theme.mainComp : theme.bgSubtle,
-                    borderColor: filterMode === m ? theme.mainComp : theme.border,
+                    backgroundColor: filterMode === m.id ? theme.mainComp : theme.bgSubtle,
+                    borderColor: filterMode === m.id ? theme.mainComp : theme.border,
                   },
                 ]}
               >
                 <Text
                   style={[
                     styles.filterChipText,
-                    { color: filterMode === m ? theme.mainCompText : theme.textPrimary },
+                    { color: filterMode === m.id ? theme.mainCompText : theme.textPrimary },
                   ]}
                 >
-                  {m === 'all' ? 'Any Mode' : m}
+                  {m.label}
                 </Text>
               </Pressable>
             ))}

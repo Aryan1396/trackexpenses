@@ -25,6 +25,7 @@ interface ActivityScreenProps {
   onDeleteTransaction: (id: number) => void;
   onOpenNewCategory: () => void;
   onOpenPending?: () => void;
+  onSelectCategory?: (categoryId: number) => void;
 }
 
 export function ActivityScreen({
@@ -40,6 +41,7 @@ export function ActivityScreen({
   onDeleteTransaction,
   onOpenNewCategory,
   onOpenPending,
+  onSelectCategory,
 }: ActivityScreenProps) {
   const [subTab, setSubTab] = useState<ActivitySubTab>(initialSubTab);
 
@@ -161,6 +163,7 @@ export function ActivityScreen({
           categories={categories}
           transactions={transactions}
           onOpenNewCategory={onOpenNewCategory}
+          onSelectCategory={onSelectCategory}
         />
       ) : (
         <View style={styles.listSection}>
@@ -322,7 +325,7 @@ export function ActivityScreen({
                         {txn.note || cat?.name || 'Transaction'}
                       </Text>
                       <Text style={[styles.txnSub, { color: theme.textSecondary }]}>
-                        {txn.date} • {formatTime(txn.createdAt)} • {txn.paymentMode}
+                        {txn.date} • {formatTime(txn.createdAt)} • {txn.paymentMode === 'UPI' ? 'Bank' : txn.paymentMode}
                         {isRefund ? ' • Refund' : ''}
                       </Text>
                     </View>

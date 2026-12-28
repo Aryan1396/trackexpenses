@@ -174,16 +174,6 @@ export function InvestmentsScreen({
     <View style={styles.container}>
       <View style={styles.rowBetween}>
         <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>Investments</Text>
-        <Pressable
-          onPress={onBack}
-          style={[
-            styles.backBtn,
-            { backgroundColor: theme.bgCard, borderColor: theme.border },
-          ]}
-        >
-          <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
-          <Text style={[styles.backText, { color: theme.textPrimary }]}>Home</Text>
-        </Pressable>
       </View>
 
       {/* Portfolio Hero */}
