@@ -258,26 +258,7 @@ export function PaymentHeroAnimation({ theme }: PaymentHeroAnimationProps) {
 
   return (
     <View style={styles.hero}>
-      {WebViewComponent ? (
-        <View style={styles.webviewStage}>
-          <WebViewComponent
-            originWhitelist={['*']}
-            source={{ html }}
-            style={styles.webview}
-            containerStyle={styles.webviewContainer}
-            scrollEnabled={false}
-            showsHorizontalScrollIndicator={false}
-            showsVerticalScrollIndicator={false}
-            overScrollMode="never"
-            bounces={false}
-            allowsInlineMediaPlayback
-            mixedContentMode="always"
-            androidLayerType="hardware"
-          />
-        </View>
-      ) : (
-        <FallbackAnimatedHero theme={theme} />
-      )}
+      <FallbackAnimatedHero theme={theme} />
 
       {/* Smooth S-Curve Wave Split */}
       <Svg style={styles.wave} viewBox="0 0 375 38" preserveAspectRatio="none">

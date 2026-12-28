@@ -2217,7 +2217,20 @@ export async function restoreBackupSnapshot(
       const amountPaise = t.amountPaise ?? toPaise(t.amount);
       const paymentMode = t.paymentMode || 'UPI';
       const wsId = t.workspaceId ?? defaults.workspaceId;
-      const accountId = await resolveDefaultAccountId(db, wsId, paymentMode, t.accountId);
+      let explicitAccId: number | null = null;
+      if (typeof t.accountId === 'number') {
+        const foundAcc = await db.getFirstAsync<{ id: number; is_archived: number }>(
+          'SELECT id, is_archived FROM accounts WHERE id = ? AND workspace_id = ?',
+          [t.accountId, wsId]
+        );
+        if (foundAcc) {
+          if (foundAcc.is_archived === 1) {
+            await db.runAsync('UPDATE accounts SET is_archived = 0 WHERE id = ?', [foundAcc.id]);
+          }
+          explicitAccId = foundAcc.id;
+        }
+      }
+      const accountId = await resolveDefaultAccountId(db, wsId, paymentMode, explicitAccId);
       const kind: EntryKind = t.entryKind ?? (t.type === 'income' ? 'income' : 'expense');
       const createdAt = t.createdAt || new Date().toISOString();
 
@@ -2506,6 +2519,7 @@ export async function restoreBackupSnapshot(
       );
     }
   });
+  await cleanupLegacyBankUpiAccounts(db);
 }
 
 export async function getWorkspaces(): Promise<Workspace[]> {

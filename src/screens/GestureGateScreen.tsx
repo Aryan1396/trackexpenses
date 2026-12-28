@@ -707,16 +707,15 @@ export function GestureGateScreen({
               <PaymentHeroAnimation theme={theme} />
             </View>
             <View style={styles.heroWrap}>
-              <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
-                {isReturningUser ? 'UPDATE PROFILE' : 'LOGIN WITH MOBILE'}
-              </Text>
-              <Text style={[styles.title, { color: theme.textPrimary }]}>
+              {isReturningUser ? (
+                <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
+                  UPDATE PROFILE
+                </Text>
+              ) : null}
+              <Text style={[styles.title, { color: theme.textPrimary, fontSize: 21, lineHeight: 27 }]}>
                 {isReturningUser
                   ? 'Confirm your name & phone number.'
                   : 'Sign in with your mobile number.'}
-              </Text>
-              <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-                Verify using your device SIM (no SMS needed).
               </Text>
             </View>
 
@@ -831,9 +830,37 @@ export function GestureGateScreen({
                     });
                     return;
                   }
-                  const cleanPhone = normalizePhoneE164(userPhone, countryCode);
+                  let finalCountryCode = countryCode;
+                  let finalLocalPhone = userPhone;
+                  let verifiedFlag = Boolean(
+                    simVerifiedPhone &&
+                      normalizePhoneE164(userPhone, countryCode) === simVerifiedPhone
+                  );
+
+                  if (Platform.OS === 'android' && !verifiedFlag) {
+                    setSimHintBusy(true);
+                    try {
+                      const picked = await requestPhoneNumberHint();
+                      if (picked) {
+                        const parsed = splitE164Phone(picked);
+                        finalCountryCode = parsed.countryCode;
+                        finalLocalPhone = parsed.localDigits;
+                        setCountryCode(parsed.countryCode);
+                        setUserPhone(parsed.localDigits);
+                        const e164 = normalizePhoneE164(parsed.localDigits, parsed.countryCode);
+                        if (e164) {
+                          setSimVerifiedPhone(e164);
+                          verifiedFlag = true;
+                        }
+                      }
+                    } finally {
+                      setSimHintBusy(false);
+                    }
+                  }
+
+                  const cleanPhone = normalizePhoneE164(finalLocalPhone, finalCountryCode);
                   if (!cleanPhone) {
-                    const rule = getCountryPhoneOption(countryCode);
+                    const rule = getCountryPhoneOption(finalCountryCode);
                     const digitDesc =
                       rule.minDigits === rule.maxDigits
                         ? `${rule.minDigits}-digit`
@@ -847,12 +874,21 @@ export function GestureGateScreen({
                     });
                     return;
                   }
+                  if (Platform.OS === 'android' && !verifiedFlag) {
+                    setDialog({
+                      visible: true,
+                      title: 'Verification Required',
+                      message: 'Please select your SIM mobile number in the Google verification sheet to continue.',
+                      tone: 'danger',
+                      confirmLabel: 'OK',
+                    });
+                    return;
+                  }
                   const fallbackHandle =
                     trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) ||
                     `u${cleanPhone.slice(-6)}`;
                   if (onSaveProfile) {
-                    const isSimVerified = Boolean(simVerifiedPhone && cleanPhone === simVerifiedPhone);
-                    await updateSettings({ userPhone: cleanPhone, phoneVerified: isSimVerified });
+                    await updateSettings({ userPhone: cleanPhone, phoneVerified: verifiedFlag });
                     registerTrackerPhoneProfile({
                       phone10: cleanPhone,
                       displayName: trimmedName,
@@ -875,6 +911,20 @@ export function GestureGateScreen({
               >
                 <Text style={[styles.primaryBtnText, { color: theme.mainCompText }]}>
                   Continue →
+                </Text>
+              </Pressable>
+
+              <Pressable
+                disabled={driveBusy}
+                onPress={handleGoogleDriveAuth}
+                style={{ alignItems: 'center', paddingVertical: 6 }}
+              >
+                <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: theme.mainComp }}>
+                  {driveBusy
+                    ? 'Connecting to Google Drive...'
+                    : driveUser
+                    ? `✓ Google Drive linked (${driveUser.email})`
+                    : 'Already have a Google Drive backup? Connect & Restore'}
                 </Text>
               </Pressable>
             </View>

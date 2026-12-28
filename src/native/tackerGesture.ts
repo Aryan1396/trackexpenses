@@ -34,6 +34,7 @@ interface TackerGestureNative {
   setShakeSensitivity(level: string): Promise<boolean>;
   getShakeSensitivity(): Promise<string>;
   requestPhoneNumberHint(): Promise<string>;
+  getDeviceContacts(): Promise<string>;
 }
 
 const nativeModule: TackerGestureNative | undefined = NativeModules.TackerGesture;
@@ -311,6 +312,19 @@ export async function requestPhoneNumberHint(): Promise<string | null> {
   try {
     const raw = await nativeModule.requestPhoneNumberHint();
     return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeDeviceContacts(): Promise<Array<{ name: string; phone: string }> | null> {
+  if (Platform.OS !== 'android' || !nativeModule?.getDeviceContacts) {
+    return null;
+  }
+  try {
+    const raw = await nativeModule.getDeviceContacts();
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }

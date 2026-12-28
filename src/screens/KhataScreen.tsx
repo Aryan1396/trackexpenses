@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Linking,
   Modal,
+  PermissionsAndroid,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -12,6 +15,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Contacts from 'expo-contacts';
+import { getNativeDeviceContacts } from '../native/tackerGesture';
 import {
   Account,
   Category,
@@ -340,46 +344,234 @@ export function KhataScreen({
   const openContactsPicker = async (target: 'split' | 'group' | 'khata' = 'split') => {
     try {
       setSplitError('');
+      setPersonError('');
       setContactsDeniedForever(false);
-      const perm = await Contacts.requestPermissionsAsync();
-      if (perm.status !== 'granted') {
-        setContactsDeniedForever(!perm.canAskAgain);
-        setSplitError('Contacts permission denied. Allow Contacts access to pick friends.');
+
+      let granted = false;
+      let canAskAgain = true;
+      if (Platform.OS === 'android') {
+        const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.READ_CONTACTS);
+        granted = res === PermissionsAndroid.RESULTS.GRANTED;
+        canAskAgain = res !== PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
+      }
+      if (!granted) {
+        const perm = await Contacts.requestPermissionsAsync();
+        granted = perm.status === 'granted';
+        canAskAgain = perm.canAskAgain;
+      }
+      if (!granted) {
+        setContactsDeniedForever(!canAskAgain);
+        const msg = 'Contacts permission denied. Allow Contacts access in Settings to pick friends.';
+        setSplitError(msg);
+        setPersonError(msg);
+        Alert.alert('Contacts Permission Required', msg, [
+          { text: 'Open Settings', onPress: () => Linking.openSettings() },
+          { text: 'Cancel', style: 'cancel' },
+        ]);
         return;
       }
-      const res = await Contacts.getContactsAsync({
-        fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
-      });
+
       const list: Array<{ id: string; name: string; phone: string }> = [];
       const seen = new Set<string>();
-      for (const c of res.data || []) {
-        const num = c.phoneNumbers?.[0]?.number;
-        if (!num) continue;
-        const digits = num.replace(/\D+/g, '');
-        if (digits.length < 7) continue;
-        const normalized = normalizePhone10(num) || digits.slice(-10);
-        if (seen.has(normalized)) continue;
-        seen.add(normalized);
-        list.push({
-          id: c.id || normalized,
-          name: c.name || normalized,
-          phone: normalized,
-        });
+
+      const nativeContacts = await getNativeDeviceContacts();
+      if (nativeContacts && nativeContacts.length > 0) {
+        for (let i = 0; i < nativeContacts.length; i++) {
+          const nc = nativeContacts[i];
+          const digits = (nc.phone || '').replace(/\D+/g, '');
+          if (digits.length < 7) continue;
+          const normalized = normalizePhone10(nc.phone) || digits.slice(-10);
+          if (seen.has(normalized)) continue;
+          seen.add(normalized);
+          list.push({
+            id: `nc-${i}-${normalized}`,
+            name: (nc.name || normalized).trim(),
+            phone: normalized,
+          });
+        }
       }
+
+      if (list.length === 0) {
+        const res = await Contacts.getContactsAsync({
+          fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
+        });
+        for (const c of res.data || []) {
+          const phoneList = c.phoneNumbers || [];
+          for (const ph of phoneList) {
+            const num = ph?.number;
+            if (!num) continue;
+            const digits = num.replace(/\D+/g, '');
+            if (digits.length < 7) continue;
+            const normalized = normalizePhone10(num) || digits.slice(-10);
+            if (seen.has(normalized)) continue;
+            seen.add(normalized);
+            list.push({
+              id: `${c.id || normalized}-${normalized}`,
+              name: (c.name || normalized).trim(),
+              phone: normalized,
+            });
+            break;
+          }
+        }
+      }
+
       list.sort((a, b) => a.name.localeCompare(b.name));
       if (list.length === 0) {
-        setSplitError('No contacts with valid phone numbers found on device.');
+        const msg = 'No contacts with valid phone numbers found on device.';
+        setSplitError(msg);
+        setPersonError(msg);
+        Alert.alert('No Contacts Found', msg);
         return;
       }
       setDeviceContacts(list);
       setContactQuery('');
       setMultiSelectedContacts({});
       setContactPickerTarget(target);
-      setTimeout(() => setContactPickerOpen(true), 160);
-    } catch {
-      setSplitError('Unable to load contacts on this device.');
+      setAddPersonModal(false);
+      setGroupModal(false);
+      setContactPickerOpen(true);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to load contacts on this device.';
+      setSplitError(msg);
+      setPersonError(msg);
+      Alert.alert('Contacts Error', msg);
     }
   };
+
+  if (contactPickerOpen) {
+    const filteredContacts = deviceContacts
+      .filter((c) => {
+        const q = contactQuery.trim().toLowerCase();
+        if (!q) return true;
+        return c.name.toLowerCase().includes(q) || c.phone.includes(q);
+      })
+      .slice(0, 100);
+    return (
+      <View style={styles.container}>
+        <View style={styles.rowBetween}>
+          <Pressable
+            onPress={() => setContactPickerOpen(false)}
+            style={[styles.backBtn, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+          >
+            <Ionicons name="arrow-back" size={16} color={theme.textPrimary} />
+            <Text style={[styles.backText, { color: theme.textPrimary }]}>Back</Text>
+          </Pressable>
+          <Text style={[styles.pageTitle, { color: theme.textPrimary }]}>
+            {contactPickerTarget === 'khata' ? 'Pick Contact' : 'Select Friends'}
+          </Text>
+        </View>
+
+        <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+          <TextInput
+            value={contactQuery}
+            onChangeText={setContactQuery}
+            placeholder="Search name or phone..."
+            placeholderTextColor={theme.textSecondary}
+            style={[
+              styles.input,
+              { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
+            ]}
+          />
+          {filteredContacts.length === 0 ? (
+            <Text style={[styles.itemSub, { color: theme.textSecondary, paddingVertical: 14 }]}>
+              No matching contacts found.
+            </Text>
+          ) : (
+            filteredContacts.map((c) => {
+              const checked = Boolean(multiSelectedContacts[c.phone]);
+              return (
+                <Pressable
+                  key={c.id}
+                  onPress={async () => {
+                    if (contactPickerTarget === 'khata') {
+                      setContactPickerOpen(false);
+                      const cleanPhone = normalizePhoneE164(c.phone, personCountryCode) || c.phone;
+                      const remote = await lookupTrackerIdentity({
+                        phone10: cleanPhone.replace(/\D+/g, '').slice(-10),
+                      });
+                      const created = await onAddPerson({
+                        workspaceId,
+                        name: c.name.trim(),
+                        phone: cleanPhone,
+                        handle: remote?.userHandle || '',
+                        publicCode: remote?.publicCode || '',
+                        isGuest: !remote,
+                      });
+                      setPersonName('');
+                      setPersonPhone('');
+                      openPerson(created);
+                      return;
+                    }
+                    setMultiSelectedContacts((prev) => {
+                      const next = { ...prev };
+                      if (next[c.phone]) delete next[c.phone];
+                      else next[c.phone] = { name: c.name, phone: c.phone };
+                      return next;
+                    });
+                  }}
+                  style={[styles.rowBetween, { paddingVertical: 10, borderTopWidth: 1, borderTopColor: theme.border }]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>{c.name}</Text>
+                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>•••• {c.phone.slice(-4)}</Text>
+                  </View>
+                  {contactPickerTarget === 'khata' ? (
+                    <Ionicons name="add-circle-outline" size={20} color={theme.mainComp} />
+                  ) : (
+                    <Ionicons
+                      name={checked ? 'checkbox' : 'square-outline'}
+                      size={22}
+                      color={checked ? theme.mainComp : theme.textSecondary}
+                    />
+                  )}
+                </Pressable>
+              );
+            })
+          )}
+          {contactPickerTarget !== 'khata' && (
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setContactPickerOpen(false)}
+                style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  const picked = Object.values(multiSelectedContacts);
+                  setContactPickerOpen(false);
+                  if (picked.length === 0) return;
+                  if (contactPickerTarget === 'group') {
+                    setGroupDraftMembers((prev) => {
+                      const existingPhones = new Set(prev.map((m) => m.phone));
+                      const merged = [...prev];
+                      for (const p of picked) {
+                        if (!existingPhones.has(p.phone)) merged.push(p);
+                      }
+                      return merged;
+                    });
+                    setGroupModal(true);
+                  } else {
+                    for (const p of picked) {
+                      await addPhoneMember(p.name, p.phone);
+                    }
+                    if (picked.length >= 2 && !autoGroupName.trim()) {
+                      setAutoGroupName(`${picked[0].name.split(' ')[0]} & ${picked.length - 1} more`);
+                    }
+                  }
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
+                  Add Selected ({Object.keys(multiSelectedContacts).length})
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+      </View>
+    );
+  }
 
   if (selectedPerson) {
     const bal = selectedPerson.netBalancePaise;
@@ -1424,109 +1616,6 @@ export function KhataScreen({
           </View>
         </View>
 
-        {/* Phone Contacts Picker Modal */}
-        <Modal
-          visible={contactPickerOpen}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setContactPickerOpen(false)}
-        >
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border, maxHeight: '75%' }]}>
-              <View style={styles.rowBetween}>
-                <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Pick Contact</Text>
-                <Pressable onPress={() => setContactPickerOpen(false)}>
-                  <Ionicons name="close" size={20} color={theme.textSecondary} />
-                </Pressable>
-              </View>
-              <TextInput
-                value={contactQuery}
-                onChangeText={setContactQuery}
-                placeholder="Search name or phone..."
-                placeholderTextColor={theme.textSecondary}
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-                ]}
-              />
-              <ScrollView style={{ maxHeight: 300 }}>
-                {deviceContacts
-                  .filter((c) => {
-                    const q = contactQuery.trim().toLowerCase();
-                    if (!q) return true;
-                    return c.name.toLowerCase().includes(q) || c.phone.includes(q);
-                  })
-                  .slice(0, 80)
-                  .map((c) => {
-                    const checked = Boolean(multiSelectedContacts[c.phone]);
-                    return (
-                      <Pressable
-                        key={c.id}
-                        onPress={() => {
-                          setMultiSelectedContacts((prev) => {
-                            const next = { ...prev };
-                            if (next[c.phone]) delete next[c.phone];
-                            else next[c.phone] = { name: c.name, phone: c.phone };
-                            return next;
-                          });
-                        }}
-                        style={[styles.rowBetween, { paddingVertical: 10, borderTopWidth: 1, borderTopColor: theme.border }]}
-                      >
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>{c.name}</Text>
-                          <Text style={[styles.itemSub, { color: theme.textSecondary }]}>•••• {c.phone.slice(-4)}</Text>
-                        </View>
-                        <Ionicons
-                          name={checked ? 'checkbox' : 'square-outline'}
-                          size={22}
-                          color={checked ? theme.mainComp : theme.textSecondary}
-                        />
-                      </Pressable>
-                    );
-                  })}
-              </ScrollView>
-              <View style={styles.modalActions}>
-                <Pressable
-                  onPress={() => setContactPickerOpen(false)}
-                  style={[styles.modalBtn, { backgroundColor: theme.bgSubtle, borderColor: theme.border }]}
-                >
-                  <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
-                </Pressable>
-                <Pressable
-                  onPress={async () => {
-                    const picked = Object.values(multiSelectedContacts);
-                    setContactPickerOpen(false);
-                    if (picked.length === 0) return;
-                    if (contactPickerTarget === 'group') {
-                      setGroupDraftMembers((prev) => {
-                        const existingPhones = new Set(prev.map((m) => m.phone));
-                        const merged = [...prev];
-                        for (const p of picked) {
-                          if (!existingPhones.has(p.phone)) merged.push(p);
-                        }
-                        return merged;
-                      });
-                      setTimeout(() => setGroupModal(true), 160);
-                    } else {
-                      for (const p of picked) {
-                        await addPhoneMember(p.name, p.phone);
-                      }
-                      if (picked.length >= 2 && !autoGroupName.trim()) {
-                        setAutoGroupName(`${picked[0].name.split(' ')[0]} & ${picked.length - 1} more`);
-                      }
-                    }
-                  }}
-                  style={[styles.modalBtn, { backgroundColor: theme.mainComp, borderColor: theme.mainComp }]}
-                >
-                  <Text style={[styles.modalBtnText, { color: theme.mainCompText }]}>
-                    Add Selected ({Object.keys(multiSelectedContacts).length})
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        </Modal>
-
         {/* New Split Group Modal (mounted inside Split Expense) */}
         <Modal
           visible={groupModal}
@@ -1936,46 +2025,7 @@ export function KhataScreen({
               Add Friend from Contacts
             </Text>
             <Pressable
-              onPress={async () => {
-                try {
-                  const perm = await Contacts.requestPermissionsAsync();
-                  if (perm.status !== 'granted') {
-                    setPersonError('Contacts permission denied. Please allow Contacts access.');
-                    return;
-                  }
-                  const res = await Contacts.getContactsAsync({
-                    fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
-                  });
-                  const list: Array<{ id: string; name: string; phone: string }> = [];
-                  const seen = new Set<string>();
-                  for (const c of res.data || []) {
-                    const num = c.phoneNumbers?.[0]?.number;
-                    if (!num) continue;
-                    const digits = num.replace(/\D+/g, '');
-                    if (digits.length < 7) continue;
-                    const norm = normalizePhoneE164(num, personCountryCode) || digits.slice(-10);
-                    if (seen.has(norm)) continue;
-                    seen.add(norm);
-                    list.push({
-                      id: c.id || norm,
-                      name: c.name || 'Contact',
-                      phone: norm,
-                    });
-                  }
-                  list.sort((a, b) => a.name.localeCompare(b.name));
-                  if (list.length === 0) {
-                    setPersonError('No contacts with phone numbers found.');
-                    return;
-                  }
-                  setDeviceContacts(list);
-                  setContactQuery('');
-                  setContactPickerTarget('khata');
-                  setAddPersonModal(false);
-                  setTimeout(() => setContactPickerOpen(true), 180);
-                } catch {
-                  setPersonError('Unable to open Contacts.');
-                }
-              }}
+              onPress={() => openContactsPicker('khata')}
               style={[
                 styles.saveHandleBtn,
                 {
@@ -2009,74 +2059,6 @@ export function KhataScreen({
                 <Text style={[styles.modalBtnText, { color: theme.textSecondary }]}>Cancel</Text>
               </Pressable>
             </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Shared Contacts Picker Modal for Khata */}
-      <Modal
-        visible={contactPickerOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setContactPickerOpen(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.bgCard, borderColor: theme.border, maxHeight: '75%' }]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Pick Contact</Text>
-              <Pressable onPress={() => setContactPickerOpen(false)}>
-                <Ionicons name="close" size={20} color={theme.textSecondary} />
-              </Pressable>
-            </View>
-            <TextInput
-              value={contactQuery}
-              onChangeText={setContactQuery}
-              placeholder="Search name or phone..."
-              placeholderTextColor={theme.textSecondary}
-              style={[
-                styles.input,
-                { backgroundColor: theme.bgSubtle, borderColor: theme.border, color: theme.textPrimary },
-              ]}
-            />
-            <ScrollView style={{ maxHeight: 320 }}>
-              {deviceContacts
-                .filter((c) => {
-                  const q = contactQuery.trim().toLowerCase();
-                  if (!q) return true;
-                  return c.name.toLowerCase().includes(q) || c.phone.includes(q);
-                })
-                .slice(0, 80)
-                .map((c) => (
-                  <Pressable
-                    key={`khata-c-${c.id}`}
-                    onPress={async () => {
-                      setContactPickerOpen(false);
-                      const cleanPhone = normalizePhoneE164(c.phone, personCountryCode) || c.phone;
-                      const remote = await lookupTrackerIdentity({
-                        phone10: cleanPhone.replace(/\D+/g, '').slice(-10),
-                      });
-                      const created = await onAddPerson({
-                        workspaceId,
-                        name: c.name.trim(),
-                        phone: cleanPhone,
-                        handle: remote?.userHandle || '',
-                        publicCode: remote?.publicCode || '',
-                        isGuest: !remote,
-                      });
-                      setPersonName('');
-                      setPersonPhone('');
-                      openPerson(created);
-                    }}
-                    style={[styles.rowBetween, { paddingVertical: 10, borderTopWidth: 1, borderTopColor: theme.border }]}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.itemTitle, { color: theme.textPrimary }]}>{c.name}</Text>
-                      <Text style={[styles.itemSub, { color: theme.textSecondary }]}>•••• {c.phone.slice(-4)}</Text>
-                    </View>
-                    <Ionicons name="add-circle-outline" size={20} color={theme.mainComp} />
-                  </Pressable>
-                ))}
-            </ScrollView>
           </View>
         </View>
       </Modal>

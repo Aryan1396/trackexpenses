@@ -68,7 +68,7 @@ export function formatPhoneDisplay(phone: string): string {
 
 export function splitE164Phone(raw: string): { countryCode: string; localDigits: string } {
   const trimmed = raw.trim();
-  const digits = trimmed.replace(/\D+/g, '');
+  const digits = trimmed.replace(/\D+/g, '').replace(/^0+/, '');
   if (!digits) return { countryCode: '+91', localDigits: '' };
   if (trimmed.startsWith('+') || digits.length > 10) {
     const sorted = [...COUNTRY_PHONE_OPTIONS].sort((a, b) => b.code.length - a.code.length);
