@@ -91,6 +91,45 @@ export interface SplitGroup {
   createdAt: string;
 }
 
+export interface SplitExpense {
+  id: number;
+  workspaceId: number;
+  groupId: number | null;
+  title: string;
+  totalPaise: number;
+  yourSharePaise: number;
+  method: string;
+  paymentMode: PaymentMode;
+  date: string;
+  createdAt: string;
+}
+
+export interface SplitExpense {
+  id: number;
+  workspaceId: number;
+  groupId: number | null;
+  title: string;
+  totalPaise: number;
+  yourSharePaise: number;
+  method: string;
+  paymentMode: PaymentMode;
+  date: string;
+  createdAt: string;
+}
+
+export interface SplitExpense {
+  id: number;
+  workspaceId: number;
+  groupId: number | null;
+  title: string;
+  totalPaise: number;
+  yourSharePaise: number;
+  method: string;
+  paymentMode: PaymentMode;
+  date: string;
+  createdAt: string;
+}
+
 export type BusinessPartyType = 'customer' | 'supplier' | 'both';
 export type BusinessEntryDirection =
   | 'give_credit'
@@ -214,6 +253,8 @@ export interface AppSettings {
   publicCode?: string;
   userPhone?: string;
   phoneVerified?: boolean;
+  driveEmail?: string;
+  splitOnlyPersonIds?: number[];
 }
 
 export interface InvestmentMandate {

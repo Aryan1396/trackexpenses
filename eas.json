@@ -7,12 +7,20 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_PHONE_EMAIL_CLIENT_ID": "17569746774033246065",
+        "EXPO_PUBLIC_PHONE_EMAIL_API_KEY": "6yEW7l7u2q6mGPY6UntB482t35M5q4yE"
+      },
       "android": {
         "buildType": "apk"
       }
     },
     "preview": {
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_PHONE_EMAIL_CLIENT_ID": "17569746774033246065",
+        "EXPO_PUBLIC_PHONE_EMAIL_API_KEY": "6yEW7l7u2q6mGPY6UntB482t35M5q4yE"
+      },
       "android": {
         "buildType": "apk"
       }

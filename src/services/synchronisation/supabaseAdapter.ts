@@ -206,4 +206,79 @@ export async function registerTrackerPhoneProfile(input: {
   }
 }
 
+export async function claimSequentialTrackerId(input: {
+  email: string;
+  displayName: string;
+  existingCode?: string;
+}): Promise<{ publicCode: string; userHandle: string }> {
+  const emailNorm = input.email.trim().toLowerCase();
+  const handleBase =
+    emailNorm.split('@')[0]?.replace(/[^a-z0-9_]/g, '').slice(0, 16) || 'user';
+
+  if (!SUPABASE_CONFIG.url || !SUPABASE_CONFIG.publishableKey || !emailNorm) {
+    return {
+      publicCode: input.existingCode && /^\d{5,}$/.test(input.existingCode) ? input.existingCode : '00001',
+      userHandle: handleBase,
+    };
+  }
+
+  const headers = {
+    apikey: SUPABASE_CONFIG.publishableKey,
+    'Content-Type': 'application/json',
+  };
+
+  try {
+    // 1. Check if this email already claimed a Tracker ID
+    const existingResp = await fetch(
+      `${SUPABASE_CONFIG.url}/rest/v1/tracker_profiles?select=public_code,user_handle&user_handle=eq.${encodeURIComponent(handleBase)}&limit=1`,
+      { method: 'GET', headers }
+    );
+    if (existingResp.ok) {
+      const rows = (await existingResp.json()) as Array<{ public_code?: string; user_handle?: string }>;
+      if (Array.isArray(rows) && rows[0]?.public_code) {
+        return {
+          publicCode: rows[0].public_code,
+          userHandle: rows[0].user_handle || handleBase,
+        };
+      }
+    }
+
+    // 2. Otherwise compute next sequential 00001-based ID
+    let nextNum = 1;
+    const maxResp = await fetch(
+      `${SUPABASE_CONFIG.url}/rest/v1/tracker_profiles?select=public_code&order=public_code.desc&limit=1`,
+      { method: 'GET', headers }
+    );
+    if (maxResp.ok) {
+      const maxRows = (await maxResp.json()) as Array<{ public_code?: string }>;
+      const top = parseInt((maxRows[0]?.public_code || '0').replace(/\D/g, ''), 10);
+      if (Number.isFinite(top) && top >= 1) {
+        nextNum = top + 1;
+      }
+    }
+    const assignedCode =
+      input.existingCode && /^\d{5,}$/.test(input.existingCode)
+        ? input.existingCode
+        : String(nextNum).padStart(5, '0');
+
+    await fetch(`${SUPABASE_CONFIG.url}/rest/v1/tracker_profiles`, {
+      method: 'POST',
+      headers: { ...headers, Prefer: 'resolution=merge-duplicates' },
+      body: JSON.stringify({
+        phone_10: emailNorm,
+        display_name: input.displayName.trim() || handleBase,
+        user_handle: handleBase,
+        public_code: assignedCode,
+      }),
+    });
+
+    return { publicCode: assignedCode, userHandle: handleBase };
+  } catch {
+    return {
+      publicCode: input.existingCode && /^\d{5,}$/.test(input.existingCode) ? input.existingCode : '00001',
+      userHandle: handleBase,
+    };
+  }
+}
+
 export const syncAdapter: SyncBackendAdapter = new SupabaseSyncAdapter();

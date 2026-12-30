@@ -71,7 +71,7 @@ export async function signInGoogleDrive(): Promise<GoogleDriveUser> {
         'Google Cloud OAuth is not linked to this APK yet.\n\n' +
           'In Google Cloud Console → Credentials → Create OAuth Client ID (Android):\n' +
           '• Package: com.tacker.expense\n' +
-          '• Release SHA-1: 32:E9:B8:64:FA:D9:ED:0B:5A:6C:13:B0:19:09:F2:5C:4F:64:2D:40\n' +
+          '• Current APK SHA-1: E7:AC:6B:F6:F6:9A:2B:EB:65:98:26:40:6C:36:C4:DB:F9:BF:BB:B0\n' +
           '• Debug SHA-1: 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25\n' +
           '• Enable Google Drive API in APIs & Services.'
       );

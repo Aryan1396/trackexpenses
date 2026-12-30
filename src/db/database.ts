@@ -22,6 +22,7 @@ import {
   PendingTransaction,
   RecurringBill,
   SavingsGoal,
+  SplitExpense,
   SplitGroup,
   Transaction,
   Workspace,
@@ -3549,6 +3550,57 @@ export async function getSplitGroups(workspaceId = 1): Promise<SplitGroup[]> {
   }));
 }
 
+export async function getSplitExpenses(
+  workspaceId = 1,
+  groupId?: number | null
+): Promise<SplitExpense[]> {
+  const db = await getDb();
+  const rows =
+    typeof groupId === 'number'
+      ? await db.getAllAsync<{
+          id: number;
+          workspace_id: number;
+          group_id: number | null;
+          title: string;
+          total_paise: number;
+          your_share_paise: number;
+          method: string;
+          payment_mode: PaymentMode;
+          date: string;
+          created_at: string;
+        }>(
+          'SELECT * FROM split_expenses WHERE workspace_id = ? AND group_id = ? ORDER BY date ASC, id ASC',
+          [workspaceId, groupId]
+        )
+      : await db.getAllAsync<{
+          id: number;
+          workspace_id: number;
+          group_id: number | null;
+          title: string;
+          total_paise: number;
+          your_share_paise: number;
+          method: string;
+          payment_mode: PaymentMode;
+          date: string;
+          created_at: string;
+        }>('SELECT * FROM split_expenses WHERE workspace_id = ? ORDER BY date ASC, id ASC', [
+          workspaceId,
+        ]);
+
+  return rows.map((r) => ({
+    id: r.id,
+    workspaceId: r.workspace_id,
+    groupId: r.group_id,
+    title: r.title,
+    totalPaise: r.total_paise,
+    yourSharePaise: r.your_share_paise,
+    method: r.method,
+    paymentMode: r.payment_mode,
+    date: r.date,
+    createdAt: r.created_at,
+  }));
+}
+
 export async function createSplitGroup(input: {
   workspaceId: number;
   name: string;
@@ -3569,6 +3621,46 @@ export async function createSplitGroup(input: {
     groupType: gType,
     createdAt: now,
   };
+}
+
+export async function deleteKhataPerson(personId: number, workspaceId: number): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      'DELETE FROM repayment_allocations WHERE person_id = ? AND workspace_id = ?',
+      [personId, workspaceId]
+    );
+    await db.runAsync(
+      'DELETE FROM khata_entries WHERE person_id = ? AND workspace_id = ?',
+      [personId, workspaceId]
+    );
+    await db.runAsync(
+      "DELETE FROM local_chat_messages WHERE channel_type = 'khata' AND channel_id = ? AND workspace_id = ?",
+      [personId, workspaceId]
+    );
+    await db.runAsync(
+      'DELETE FROM khata_people WHERE id = ? AND workspace_id = ?',
+      [personId, workspaceId]
+    );
+  });
+}
+
+export async function deleteSplitGroup(groupId: number, workspaceId: number): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      'UPDATE split_expenses SET group_id = NULL WHERE group_id = ? AND workspace_id = ?',
+      [groupId, workspaceId]
+    );
+    await db.runAsync(
+      "DELETE FROM local_chat_messages WHERE channel_type = 'split_group' AND channel_id = ? AND workspace_id = ?",
+      [groupId, workspaceId]
+    );
+    await db.runAsync(
+      'DELETE FROM split_groups WHERE id = ? AND workspace_id = ?',
+      [groupId, workspaceId]
+    );
+  });
 }
 
 /**

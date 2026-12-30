@@ -32,3 +32,6 @@ yarn-error.*
 
 # iOS is not part of this Android build.
 /ios/
+
+# Exclude local APK artifacts from EAS upload.
+*.apk

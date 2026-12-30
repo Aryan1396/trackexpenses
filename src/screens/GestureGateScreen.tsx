@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Animated,
   AppState,
+  Image,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -19,7 +20,6 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { PaymentHeroAnimation } from '../components/PaymentHeroAnimation';
-import { PhoneNumberInput } from '../components/PhoneNumberInput';
 import { ThemedDialogModal, ThemedDialogState } from '../components/ThemedDialogModal';
 import { GestureType, WorkspaceUsageMode } from '../types';
 import { ThemePalette } from '../theme/colors';
@@ -63,7 +63,10 @@ import {
   PLANNED_SAVING_PREFIX,
   validateSalaryPercentages,
 } from '../domain/salaryPlan';
-import { registerTrackerPhoneProfile } from '../services/synchronisation/supabaseAdapter';
+import {
+  claimSequentialTrackerId,
+  registerTrackerPhoneProfile,
+} from '../services/synchronisation/supabaseAdapter';
 import { formatPublicCode, generatePublicCode, normalizeHandle } from '../domain/identity';
 
 interface GestureGateScreenProps {
@@ -142,6 +145,8 @@ export function GestureGateScreen({
   const [userPhone, setUserPhone] = useState('');
   const [simVerifiedPhone, setSimVerifiedPhone] = useState('');
   const [simHintBusy, setSimHintBusy] = useState(false);
+  const [simFallbackNeeded, setSimFallbackNeeded] = useState(false);
+  const [phoneEmailModalOpen, setPhoneEmailModalOpen] = useState(false);
   const [userHandle, setUserHandle] = useState(initialHandle || '');
   const [publicCode, setPublicCode] = useState(
     () => initialPublicCode || generatePublicCode()
@@ -332,8 +337,8 @@ export function GestureGateScreen({
     } finally {
       setSavingAccounts(false);
     }
-    setStage('salary');
-  }, [savingAccounts, discoveredAccounts, cashBalanceText]);
+    await finishSetup();
+  }, [savingAccounts, discoveredAccounts, cashBalanceText, finishSetup]);
 
   const saveSalaryAndNext = useCallback(async () => {
     if (savingSalaryPlan) return;
@@ -441,7 +446,11 @@ export function GestureGateScreen({
         const nextIdx = PERMISSION_STEPS.findIndex((p, idx) => idx >= permStep && !next[p.key]);
         if (nextIdx === -1) {
           setPermStep(0);
-          enterAccountsStage();
+          if (driveUser) {
+            enterAccountsStage();
+          } else {
+            enterAccountsStage();
+          }
         } else {
           setPermStep(nextIdx + 1);
         }
@@ -475,7 +484,7 @@ export function GestureGateScreen({
     ]).start();
   }, [fadeAnim, slideAnim]);
 
-  const handleGoogleDriveAuth = async () => {
+  const handlePrimaryGoogleLogin = async () => {
     setDriveBusy(true);
     try {
       const user = await signInGoogleDrive();
@@ -484,28 +493,53 @@ export function GestureGateScreen({
       if (existing.exists) {
         const restored = await restoreFromGoogleDrive();
         const restoredCfg = await getSettings();
+        const claimed = await claimSequentialTrackerId({
+          email: user.email,
+          displayName: restoredCfg.userName || user.name || 'User',
+          existingCode: restoredCfg.publicCode,
+        });
+        await updateSettings({
+          userName: restoredCfg.userName || user.name || 'User',
+          driveEmail: user.email,
+          publicCode: claimed.publicCode,
+          userHandle: restoredCfg.userHandle || claimed.userHandle,
+        });
         if (onRestoredFromDrive) await onRestoredFromDrive();
-        if (restoredCfg.userName) setUserName(restoredCfg.userName);
-        if (restoredCfg.monthlyBudget > 0) setBudgetText(String(restoredCfg.monthlyBudget));
-        if (restoredCfg.userHandle) setUserHandle(restoredCfg.userHandle);
-        if (restoredCfg.publicCode) setPublicCode(restoredCfg.publicCode);
-
-        if (restoredCfg.userPhone || (restoredCfg.userHandle && restoredCfg.publicCode)) {
-          await finishSetup();
-          setDialog({
-            visible: true,
-            title: 'Welcome Back!',
-            message: `Restored ${restored.txnCount} transaction(s) from ${user.email}.`,
-            tone: 'success',
-            confirmLabel: 'Continue',
-          });
-        } else {
-          setStage('gesture');
-        }
+        setUserName(restoredCfg.userName || user.name || 'User');
+        setPublicCode(claimed.publicCode);
+        setUserHandle(restoredCfg.userHandle || claimed.userHandle);
+        await finishSetup();
+        setDialog({
+          visible: true,
+          title: 'Welcome Back!',
+          message: `Restored ${restored.txnCount} transaction(s) from ${user.email}. Your Tracker ID is ${claimed.publicCode}.`,
+          tone: 'success',
+          confirmLabel: 'Continue',
+        });
       } else {
-        const first = user.name?.split(' ')[0]?.trim();
-        if (first && !userName.trim()) setUserName(first);
-        setIsReturningUser(false);
+        const displayName = user.name?.trim() || user.email.split('@')[0] || 'User';
+        const claimed = await claimSequentialTrackerId({
+          email: user.email,
+          displayName,
+        });
+        setUserName(displayName);
+        setPublicCode(claimed.publicCode);
+        setUserHandle(claimed.userHandle);
+        await updateSettings({
+          userName: displayName,
+          driveEmail: user.email,
+          publicCode: claimed.publicCode,
+          userHandle: claimed.userHandle,
+        });
+        if (onSaveProfile) {
+          await onSaveProfile({
+            ...getProfileData(),
+            userName: displayName,
+            monthlyBudget: parseFloat(budgetText) || 0,
+            userHandle: claimed.userHandle,
+            publicCode: claimed.publicCode,
+          });
+        }
         setStage('gesture');
       }
     } catch (err: any) {
@@ -564,7 +598,11 @@ export function GestureGateScreen({
     const nextIdx = PERMISSION_STEPS.findIndex((p, idx) => idx >= permStep && !permStatus[p.key]);
     if (nextIdx === -1) {
       setPermStep(0);
-      enterAccountsStage();
+      if (driveUser) {
+        enterAccountsStage();
+      } else {
+        enterAccountsStage();
+      }
     } else {
       setPermStep(nextIdx + 1);
     }
@@ -579,10 +617,10 @@ export function GestureGateScreen({
       style={[
         styles.root,
         {
-          backgroundColor: stage === 'google' ? theme.bgCard : theme.bgCanvas,
-          paddingHorizontal: stage === 'google' ? 0 : 18,
-          paddingTop: stage === 'google' ? 0 : insets.top + 16,
-          paddingBottom: stage === 'google' ? 0 : Math.max(insets.bottom, 18),
+          backgroundColor: stage === 'profile' ? theme.bgCard : theme.bgCanvas,
+          paddingHorizontal: stage === 'profile' ? 0 : 18,
+          paddingTop: stage === 'profile' ? 0 : insets.top + 16,
+          paddingBottom: stage === 'profile' ? 0 : Math.max(insets.bottom, 18),
         },
       ]}
     >
@@ -594,10 +632,158 @@ export function GestureGateScreen({
         }}
       >
         {stage === 'google' ? (
-          <View style={[styles.googleHeroRoot, { backgroundColor: theme.bgCard }]}>
+          <View
+            style={{
+              flex: 1,
+              justifyContent: 'center',
+              paddingVertical: 16,
+            }}
+          >
+            <View
+              style={[
+                styles.authCard,
+                {
+                  backgroundColor: '#FAF6F0',
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                  borderRadius: 24,
+                  padding: 24,
+                  gap: 14,
+                  alignItems: 'center',
+                  shadowColor: '#221A14',
+                  shadowOffset: { width: 0, height: 12 },
+                  shadowOpacity: 0.08,
+                  shadowRadius: 24,
+                  elevation: 5,
+                },
+              ]}
+            >
+              <View
+                style={{
+                  width: 60,
+                  height: 60,
+                  borderRadius: 18,
+                  backgroundColor: '#F3EAE0',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Svg width={34} height={34} viewBox="0 0 24 24">
+                  <Path fill="#4285F4" d="M7.71 3.5L1.15 15l3.43 6 6.55-11.5L7.71 3.5z" />
+                  <Path fill="#34A853" d="M9.73 15L6.3 21h13.12l3.43-6H9.73z" />
+                  <Path fill="#FBBC05" d="M16.29 3.5H9.43l6.56 11.5h6.86L16.29 3.5z" />
+                </Svg>
+              </View>
+
+              <View style={{ alignItems: 'center', gap: 6, paddingHorizontal: 6 }}>
+                <Text
+                  style={[
+                    styles.brandHeading,
+                    { color: '#3A2418', fontSize: 22, textAlign: 'center' },
+                  ]}
+                >
+                  Backup &amp; Restore
+                </Text>
+                <Text
+                  style={[
+                    styles.brandSub,
+                    { color: '#7A6A5D', textAlign: 'center' },
+                  ]}
+                >
+                  Restore your data or keep automatic backups in your Google Drive.
+                </Text>
+              </View>
+
+              <Pressable
+                disabled={driveBusy}
+                onPress={handlePrimaryGoogleLogin}
+                style={[
+                  styles.googlePillBtn,
+                  {
+                    width: '100%',
+                    backgroundColor: theme.mainComp,
+                    borderColor: theme.mainComp,
+                    borderRadius: 999,
+                    marginTop: 10,
+                  },
+                ]}
+              >
+                {driveBusy ? (
+                  <ActivityIndicator size="small" color={theme.mainCompText} />
+                ) : (
+                  <>
+                    <View style={styles.googleBadgeCircle}>
+                      <Svg width={18} height={18} viewBox="0 0 24 24">
+                        <Path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"
+                        />
+                        <Path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                        />
+                        <Path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                        />
+                        <Path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                        />
+                      </Svg>
+                    </View>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.googlePillText, { color: theme.mainCompText }]}
+                    >
+                      {driveUser ? `Synced as ${driveUser.email}` : 'Continue with Google'}
+                    </Text>
+                    <View style={[styles.pillArrowWrap, { backgroundColor: theme.heroChip }]}>
+                      <Ionicons name="arrow-forward" size={14} color={theme.mainCompText} />
+                    </View>
+                  </>
+                )}
+              </Pressable>
+
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  width: '100%',
+                  marginTop: 2,
+                }}
+              >
+                <View style={{ flex: 1, height: 1, backgroundColor: '#E6DFD3' }} />
+                <Text style={{ fontSize: 12, fontFamily: FONTS.medium, color: '#7A6A5D' }}>
+                  or
+                </Text>
+                <View style={{ flex: 1, height: 1, backgroundColor: '#E6DFD3' }} />
+              </View>
+
+              <Pressable
+                onPress={() => enterAccountsStage()}
+                style={{ paddingVertical: 2, paddingHorizontal: 12 }}
+              >
+                <Text
+                  style={[
+                    styles.offlinePillText,
+                    {
+                      color: '#6B5546',
+                      textDecorationLine: 'underline',
+                    },
+                  ]}
+                >
+                  Skip for now
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : stage === 'profile' ? (
+          <View style={[styles.googleHeroRoot, { backgroundColor: theme.bgCanvas }]}>
             <View
               style={{
-                backgroundColor: theme.bgCanvas,
+                backgroundColor: '#69452C',
                 paddingTop: insets.top,
               }}
             >
@@ -608,327 +794,78 @@ export function GestureGateScreen({
               style={[
                 styles.googleSheetBody,
                 {
-                  backgroundColor: theme.bgCard,
-                  paddingBottom: Math.max(insets.bottom, 22),
+                  backgroundColor: theme.bgCanvas,
+                  paddingTop: 22,
+                  paddingBottom: Math.max(insets.bottom, 36),
+                  justifyContent: 'flex-start',
+                  gap: 20,
                 },
               ]}
             >
               <View style={styles.welcomeHeader}>
-                <Text style={[styles.welcomeHeading, { color: theme.textPrimary }]}>
-                  Backup to{' '}
+                <Text style={[styles.welcomeHeading, { color: theme.textPrimary, fontSize: 25 }]}>
+                  Welcome to{' '}
                   <Text style={[styles.welcomeBrand, { color: theme.mainComp }]}>
-                    Google Drive
+                    Tracker
                   </Text>
                 </Text>
                 <Text style={[styles.welcomeSub, { color: theme.textSecondary }]}>
-                  Want to back up your expenses or restore old data from your own Google Drive?
+                  Auto-track expenses, stay on budget &amp; sync to Google Drive.
                 </Text>
               </View>
-
-              <View style={styles.googleActions}>
-                <Pressable
-                  disabled={driveBusy}
-                  onPress={handleGoogleDriveAuth}
-                  style={[
-                    styles.googlePillBtn,
-                    {
-                      backgroundColor: theme.mainComp,
-                      borderColor: theme.mainComp,
-                    },
-                  ]}
-                >
-                  {driveBusy ? (
-                    <ActivityIndicator size="small" color={theme.mainCompText} />
-                  ) : (
-                    <>
-                      <View style={styles.googleBadgeCircle}>
-                        <Svg width={18} height={18} viewBox="0 0 24 24">
-                          <Path
-                            fill="#4285F4"
-                            d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"
-                          />
-                          <Path
-                            fill="#34A853"
-                            d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
-                          />
-                          <Path
-                            fill="#FBBC05"
-                            d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
-                          />
-                          <Path
-                            fill="#EA4335"
-                            d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
-                          />
-                        </Svg>
-                      </View>
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.googlePillText, { color: theme.mainCompText }]}
-                      >
-                        {driveUser ? `Synced as ${driveUser.email}` : 'Backup / Restore with Google'}
-                      </Text>
-                      <View style={[styles.pillArrowWrap, { backgroundColor: theme.heroChip }]}>
-                        <Ionicons name="arrow-forward" size={14} color={theme.mainCompText} />
-                      </View>
-                    </>
-                  )}
-                </Pressable>
-
-                <View style={styles.orRow}>
-                  <View style={[styles.orLine, { backgroundColor: theme.border }]} />
-                  <Text style={[styles.orText, { color: theme.textSecondary }]}>OR</Text>
-                  <View style={[styles.orLine, { backgroundColor: theme.border }]} />
-                </View>
-
-                <Pressable
-                  onPress={() => setStage('gesture')}
-                  style={[
-                    styles.offlinePillBtn,
-                    { backgroundColor: theme.bgSubtle, borderColor: theme.border },
-                  ]}
-                >
-                  <Text style={[styles.offlinePillText, { color: theme.textPrimary }]}>
-                    Skip for now (Keep local only)
-                  </Text>
-                </Pressable>
-              </View>
-
-              <Text style={[styles.privacyFooter, { color: theme.textSecondary }]}>
-                Private local tracking • Syncs only what you choose to share
-              </Text>
-            </View>
-          </View>
-        ) : stage === 'profile' ? (
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.authScroll}
-          >
-            <View style={{ marginHorizontal: -18, marginTop: -12, marginBottom: 4 }}>
-              <PaymentHeroAnimation theme={theme} />
-            </View>
-            <View style={styles.heroWrap}>
-              {isReturningUser ? (
-                <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>
-                  UPDATE PROFILE
-                </Text>
-              ) : null}
-              <Text style={[styles.title, { color: theme.textPrimary, fontSize: 21, lineHeight: 27 }]}>
-                {isReturningUser
-                  ? 'Confirm your name & phone number.'
-                  : 'Sign in with your mobile number.'}
-              </Text>
-            </View>
-
-            <View
-              style={[
-                styles.authCard,
-                { backgroundColor: theme.bgCard, borderColor: theme.border },
-              ]}
-            >
-              <View style={styles.field}>
-                <Text style={[styles.label, { color: theme.textSecondary }]}>
-                  YOUR FIRST NAME
-                </Text>
-                <TextInput
-                  value={userName}
-                  onChangeText={setUserName}
-                  placeholder="e.g. Aryan"
-                  placeholderTextColor={theme.textSecondary}
-                  style={[
-                    styles.bigInput,
-                    {
-                      backgroundColor: theme.bgSubtle,
-                      borderColor: theme.border,
-                      color: theme.textPrimary,
-                    },
-                  ]}
-                />
-              </View>
-
-              <PhoneNumberInput
-                theme={theme}
-                label="MOBILE NUMBER *"
-                countryCode={countryCode}
-                onChangeCountryCode={setCountryCode}
-                phone={userPhone}
-                onChangePhone={setUserPhone}
-              />
-
-              {Platform.OS === 'android' && (() => {
-                const currentNorm = normalizePhoneE164(userPhone, countryCode);
-                const isSimVerified = Boolean(simVerifiedPhone && currentNorm === simVerifiedPhone);
-                return (
-                  <Pressable
-                    disabled={simHintBusy}
-                    onPress={async () => {
-                      setSimHintBusy(true);
-                      try {
-                        const picked = await requestPhoneNumberHint();
-                        if (picked) {
-                          const parsed = splitE164Phone(picked);
-                          setCountryCode(parsed.countryCode);
-                          setUserPhone(parsed.localDigits);
-                          const e164 = normalizePhoneE164(parsed.localDigits, parsed.countryCode);
-                          if (e164) setSimVerifiedPhone(e164);
-                        } else {
-                          setDialog({
-                            visible: true,
-                            title: 'SIM Number Picker',
-                            message:
-                              'No SIM number was selected. You can tap the button again or enter your mobile number manually.',
-                            tone: 'default',
-                            confirmLabel: 'OK',
-                          });
-                        }
-                      } finally {
-                        setSimHintBusy(false);
-                      }
-                    }}
-                    style={[
-                      styles.offlinePillBtn,
-                      {
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                        backgroundColor: isSimVerified ? `${theme.income}18` : theme.bgSubtle,
-                        borderColor: isSimVerified ? theme.income : theme.mainComp,
-                      },
-                    ]}
-                  >
-                    <Ionicons
-                      name={isSimVerified ? 'checkmark-circle' : 'shield-checkmark-outline'}
-                      size={17}
-                      color={isSimVerified ? theme.income : theme.mainComp}
-                    />
-                    <Text
-                      style={[
-                        styles.offlinePillText,
-                        { color: isSimVerified ? theme.income : theme.mainComp },
-                      ]}
-                    >
-                      {simHintBusy
-                        ? 'Checking SIM...'
-                        : isSimVerified
-                        ? 'SIM Verified (Google Play Services)'
-                        : 'Verify with SIM (No SMS needed)'}
-                    </Text>
-                  </Pressable>
-                );
-              })()}
-
-              <Pressable
-                onPress={async () => {
-                  const trimmedName = userName.trim();
-                  if (!trimmedName) {
-                    setDialog({
-                      visible: true,
-                      title: 'Name Required',
-                      message: 'Please enter your name before continuing.',
-                      tone: 'danger',
-                      confirmLabel: 'OK',
-                    });
-                    return;
-                  }
-                  let finalCountryCode = countryCode;
-                  let finalLocalPhone = userPhone;
-                  let verifiedFlag = Boolean(
-                    simVerifiedPhone &&
-                      normalizePhoneE164(userPhone, countryCode) === simVerifiedPhone
-                  );
-
-                  if (Platform.OS === 'android' && !verifiedFlag) {
-                    setSimHintBusy(true);
-                    try {
-                      const picked = await requestPhoneNumberHint();
-                      if (picked) {
-                        const parsed = splitE164Phone(picked);
-                        finalCountryCode = parsed.countryCode;
-                        finalLocalPhone = parsed.localDigits;
-                        setCountryCode(parsed.countryCode);
-                        setUserPhone(parsed.localDigits);
-                        const e164 = normalizePhoneE164(parsed.localDigits, parsed.countryCode);
-                        if (e164) {
-                          setSimVerifiedPhone(e164);
-                          verifiedFlag = true;
-                        }
-                      }
-                    } finally {
-                      setSimHintBusy(false);
-                    }
-                  }
-
-                  const cleanPhone = normalizePhoneE164(finalLocalPhone, finalCountryCode);
-                  if (!cleanPhone) {
-                    const rule = getCountryPhoneOption(finalCountryCode);
-                    const digitDesc =
-                      rule.minDigits === rule.maxDigits
-                        ? `${rule.minDigits}-digit`
-                        : `${rule.minDigits}–${rule.maxDigits}-digit`;
-                    setDialog({
-                      visible: true,
-                      title: 'Invalid Mobile Number',
-                      message: `Please enter a valid ${digitDesc} mobile number for ${rule.name} (${rule.code}).`,
-                      tone: 'danger',
-                      confirmLabel: 'OK',
-                    });
-                    return;
-                  }
-                  if (Platform.OS === 'android' && !verifiedFlag) {
-                    setDialog({
-                      visible: true,
-                      title: 'Verification Required',
-                      message: 'Please select your SIM mobile number in the Google verification sheet to continue.',
-                      tone: 'danger',
-                      confirmLabel: 'OK',
-                    });
-                    return;
-                  }
-                  const fallbackHandle =
-                    trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) ||
-                    `u${cleanPhone.slice(-6)}`;
-                  if (onSaveProfile) {
-                    await updateSettings({ userPhone: cleanPhone, phoneVerified: verifiedFlag });
-                    registerTrackerPhoneProfile({
-                      phone10: cleanPhone,
-                      displayName: trimmedName,
-                      userHandle: fallbackHandle,
-                      publicCode,
-                    }).catch(() => {});
-                    await onSaveProfile({
-                      ...getProfileData(),
-                      userHandle: fallbackHandle,
-                      publicCode,
-                    });
-                  }
-                  if (needsIdentityOnly && profileDone) {
-                    await finishSetup();
-                  } else {
-                    setStage('gesture');
-                  }
-                }}
-                style={[styles.primaryBtn, { backgroundColor: theme.mainComp }]}
-              >
-                <Text style={[styles.primaryBtnText, { color: theme.mainCompText }]}>
-                  Continue →
-                </Text>
-              </Pressable>
 
               <Pressable
                 disabled={driveBusy}
-                onPress={handleGoogleDriveAuth}
-                style={{ alignItems: 'center', paddingVertical: 6 }}
+                onPress={handlePrimaryGoogleLogin}
+                style={[
+                  styles.googlePillBtn,
+                  {
+                    width: '100%',
+                    backgroundColor: theme.mainComp,
+                    borderColor: theme.mainComp,
+                    borderRadius: 999,
+                    marginTop: 6,
+                  },
+                ]}
               >
-                <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: theme.mainComp }}>
-                  {driveBusy
-                    ? 'Connecting to Google Drive...'
-                    : driveUser
-                    ? `✓ Google Drive linked (${driveUser.email})`
-                    : 'Already have a Google Drive backup? Connect & Restore'}
-                </Text>
+                {driveBusy ? (
+                  <ActivityIndicator size="small" color={theme.mainCompText} />
+                ) : (
+                  <>
+                    <View style={styles.googleBadgeCircle}>
+                      <Svg width={18} height={18} viewBox="0 0 24 24">
+                        <Path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"
+                        />
+                        <Path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                        />
+                        <Path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                        />
+                        <Path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                        />
+                      </Svg>
+                    </View>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.googlePillText, { color: theme.mainCompText }]}
+                    >
+                      Continue with Google
+                    </Text>
+                    <View style={[styles.pillArrowWrap, { backgroundColor: theme.heroChip }]}>
+                      <Ionicons name="arrow-forward" size={14} color={theme.mainCompText} />
+                    </View>
+                  </>
+                )}
               </Pressable>
             </View>
-          </ScrollView>
+          </View>
         ) : stage === 'gesture' ? (
           /* STAGE 2: Optional Double Shake & Optional Automation */
           <>
@@ -995,7 +932,11 @@ export function GestureGateScreen({
                     (p) => !permStatus[p.key]
                   );
                   if (firstUnresolved === -1) {
-                    enterAccountsStage();
+                    if (driveUser) {
+                      enterAccountsStage();
+                    } else {
+                      enterAccountsStage();
+                    }
                   } else {
                     setDeniedMsg('');
                     setPermStep(firstUnresolved + 1);

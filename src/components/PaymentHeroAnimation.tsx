@@ -16,17 +16,18 @@ import Svg, {
   G,
   LinearGradient,
   Path,
+  Rect,
   Stop,
   Text as SvgText,
 } from 'react-native-svg';
 import { ThemePalette } from '../theme/colors';
 import { FONTS } from '../theme/fonts';
+import { HERO_PAYMENT_SVG_DATA_URI } from '../assets/heroPaymentSvg';
 
 interface PaymentHeroAnimationProps {
   theme: ThemePalette;
 }
 
-const HERO_SVG_SOURCE = require('../../assets/hero-payment.svg');
 const ATLAS = require('../../assets/payment-story-atlas.png');
 
 function getWebViewComponent(): React.ComponentType<any> | null {
@@ -144,8 +145,8 @@ function FallbackAnimatedHero({ theme }: PaymentHeroAnimationProps) {
     outputRange: [0, 0, -48, 0, 0, -48, 0],
   });
 
-  const stageText = theme.textPrimary;
-  const stageSaveColor = theme.mode === 'dark' ? '#8EE2B7' : theme.income;
+  const stageText = '#FFF4E4';
+  const stageSaveColor = '#8EE2B7';
 
   return (
     <View style={styles.stageFrame}>
@@ -218,8 +219,6 @@ export function PaymentHeroAnimation({ theme }: PaymentHeroAnimationProps) {
   const WebViewComponent = useMemo(() => getWebViewComponent(), []);
 
   const html = useMemo(() => {
-    const resolved = Image.resolveAssetSource(HERO_SVG_SOURCE);
-    const uri = resolved?.uri || '';
     const colorScheme = theme.mode === 'dark' ? 'dark' : 'light';
     return `<!DOCTYPE html>
 <html>
@@ -241,8 +240,8 @@ export function PaymentHeroAnimation({ theme }: PaymentHeroAnimationProps) {
       img {
         width: 100%;
         height: 100%;
-        max-width: 360px;
-        max-height: 254px;
+        max-width: 270px;
+        max-height: 185px;
         object-fit: contain;
         background: transparent;
         display: block;
@@ -251,20 +250,44 @@ export function PaymentHeroAnimation({ theme }: PaymentHeroAnimationProps) {
     </style>
   </head>
   <body>
-    <img src="${uri}" alt="Tracker payment animation" />
+    <img src="${HERO_PAYMENT_SVG_DATA_URI}" alt="Tracker payment animation" />
   </body>
 </html>`;
   }, [theme.mode]);
 
   return (
-    <View style={styles.hero}>
-      <FallbackAnimatedHero theme={theme} />
+    <View style={[styles.hero, { backgroundColor: '#5C3A21' }]}>
+      <Svg style={StyleSheet.absoluteFill} viewBox="0 0 375 282" preserveAspectRatio="none">
+        <Defs>
+          <LinearGradient id="hero-brown-bg" x1="0" y1="0" x2="1" y2="1">
+            <Stop offset="0" stopColor="#896347" />
+            <Stop offset="0.55" stopColor="#69452C" />
+            <Stop offset="1" stopColor="#3F2614" />
+          </LinearGradient>
+        </Defs>
+        <Rect x="0" y="0" width="375" height="282" fill="url(#hero-brown-bg)" />
+      </Svg>
+      {WebViewComponent ? (
+        <View style={styles.webviewStage}>
+          <WebViewComponent
+            source={{ html }}
+            originWhitelist={['*']}
+            scrollEnabled={false}
+            showsVerticalScrollIndicator={false}
+            showsHorizontalScrollIndicator={false}
+            style={styles.webview}
+            pointerEvents="none"
+          />
+        </View>
+      ) : (
+        <FallbackAnimatedHero theme={theme} />
+      )}
 
       {/* Smooth S-Curve Wave Split */}
-      <Svg style={styles.wave} viewBox="0 0 375 38" preserveAspectRatio="none">
+      <Svg style={styles.wave} viewBox="0 0 375 36" preserveAspectRatio="none">
         <Path
-          d="M0 24 C 105 46, 255 -4, 375 20 L 375 38 L 0 38 Z"
-          fill={theme.bgCard}
+          d="M0 14 C 95 36, 240 -4, 375 16 L 375 36 L 0 36 Z"
+          fill={theme.bgCanvas}
         />
       </Svg>
     </View>
@@ -273,17 +296,17 @@ export function PaymentHeroAnimation({ theme }: PaymentHeroAnimationProps) {
 
 const styles = StyleSheet.create({
   hero: {
-    height: 282,
+    height: 238,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingBottom: 20,
+    paddingBottom: 18,
     overflow: 'hidden',
     position: 'relative',
     backgroundColor: 'transparent',
   },
   webviewStage: {
     width: '100%',
-    height: 254,
+    height: 196,
     backgroundColor: 'transparent',
   },
   stageFrame: {
@@ -390,6 +413,6 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     width: '100%',
-    height: 38,
+    height: 36,
   },
 });

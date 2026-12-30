@@ -47,6 +47,8 @@ import {
   convertTransactionToSplit,
   createAccount,
   createSplitGroup,
+  deleteKhataPerson,
+  deleteSplitGroup,
   deleteTransaction,
   dismissPendingTransaction,
   getAccounts,
@@ -934,6 +936,16 @@ function TackerAppContent() {
                   await refreshData();
                   autoBackupIfSignedIn();
                 }}
+                onDeletePerson={async (personId) => {
+                  await deleteKhataPerson(personId, settings.activeWorkspaceId ?? 1);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
+                onDeleteGroup={async (groupId) => {
+                  await deleteSplitGroup(groupId, settings.activeWorkspaceId ?? 1);
+                  await refreshData();
+                  autoBackupIfSignedIn();
+                }}
                 onUpdateIdentity={async (idInput) => {
                   await handleUpdateSettings({
                     userHandle: idInput.userHandle,
@@ -1357,13 +1369,19 @@ function TackerAppContent() {
                 useNativeDriver: true,
               }).start();
             }}
-            onPress={() => {
-              setAddInitialType('expense');
-              setAddVisible(true);
-            }}
+            onPress={() => switchTab('pending')}
             style={[styles.fab, { backgroundColor: theme.mainComp }]}
           >
-            <Ionicons name="add" size={22} color={theme.mainCompText} />
+            <View>
+              <Ionicons name="checkmark-done-outline" size={22} color={theme.mainCompText} />
+              {pendingTransactions.length > 0 && (
+                <View style={[styles.badgeDot, { backgroundColor: theme.expense, top: -6, right: -8 }]}>
+                  <Text style={styles.badgeDotText}>
+                    {pendingTransactions.length > 9 ? '9+' : pendingTransactions.length}
+                  </Text>
+                </View>
+              )}
+            </View>
           </Pressable>
         </Animated.View>
 
